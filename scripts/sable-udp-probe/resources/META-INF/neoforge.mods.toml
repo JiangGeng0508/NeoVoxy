@@ -1,0 +1,12 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="sable_udp_probe"
+version="1"
+displayName="Sable packet ordering probe"
+description="Test-only observer; can run without Voxy classes or mixins."
+
+[[mixins]]
+config="sable-udp-probe.mixins.json"

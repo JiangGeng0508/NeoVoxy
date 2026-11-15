@@ -1,0 +1,53 @@
+// Independent probe mod; control runs exclude every Voxy production class and resource.
+allprojects {
+    afterEvaluate {
+        def probe = sourceSets.create('sableUdpProbe') {
+            java.srcDir 'scripts/sable-udp-probe/src'
+            resources.srcDir 'scripts/sable-udp-probe/resources'
+            compileClasspath = sourceSets.main.compileClasspath
+        }
+        def runId = project.findProperty('sableUdpId') ?: new Date().format('yyyyMMdd-HHmmss')
+        if (!(runId ==~ /[A-Za-z0-9_-]+/)) throw new GradleException('Invalid sableUdpId')
+        def withVoxy = (project.findProperty('sableUdpWithVoxy') ?: 'false').toBoolean()
+        def disableUdp = (project.findProperty('sableUdpDisable') ?: 'false').toBoolean()
+        def faults = (project.findProperty('sableUdpFaults') ?: 'false').toBoolean()
+        def work = layout.buildDirectory.dir('reports/sable-udp/game-' + runId).get().asFile
+        def world = file(project.findProperty('sableUdpWorld') ?: '.agents/work/verification/server/smoke-world')
+        runs.named('client') {
+            workingDirectory work
+            systemProperty 'sableProbe.withVoxy', withVoxy.toString()
+            systemProperty 'sableProbe.faults', faults.toString()
+            systemProperty 'forge.logging.console.level', 'info'
+            argument '--quickPlaySingleplayer'; argument 'fixture'
+            argument '--width'; argument '960'; argument '--height'; argument '540'
+        }
+        tasks.withType(JavaExec).configureEach {
+            if (name != 'runClient') return
+            dependsOn probe.classesTaskName
+            doFirst {
+                if (new File(work, 'source-world.json').exists() || new File(work, 'saves/fixture').exists()) {
+                    throw new GradleException('Use a fresh sableUdpId')
+                }
+                if (!new File(world, 'level.dat').isFile()) throw new GradleException('Missing source world')
+                def retained = withVoxy ? classpath : classpath.filter { !sourceSets.main.output.files.contains(it) }
+                classpath = retained + probe.output
+                def probeClasses = probe.output.files.collect { 'sableUdpProbe%%' + it.absolutePath }.join(File.pathSeparator)
+                environment 'MOD_CLASSES', withVoxy ? environment['MOD_CLASSES'] + File.pathSeparator + probeClasses : probeClasses
+                copy { from world; into new File(work, 'saves/fixture'); exclude 'voxy/**', 'session.lock' }
+                for (def dependency : [configurations.sableOuter, configurations.createOuter, configurations.sodiumOuter]) {
+                    copy { from dependency.singleFile; into new File(work, 'mods') }
+                }
+                new File(work, 'config').mkdirs()
+                new File(work, 'config/voxy-config.json').text = '{"distant_gen_enabled":false,"sable_lod_force_loading":false}'
+                if (disableUdp) new File(work, 'config/sable-common.toml').text = 'disable_udp_pipeline = true\n'
+                new File(work, 'options.txt').text = 'renderDistance:4\nsimulationDistance:5\nmaxFps:60\nenableVsync:false\npauseOnLostFocus:false\n'
+                def sha = java.security.MessageDigest.getInstance('SHA-256')
+                new File(work, 'source-world.json').text = groovy.json.JsonOutput.toJson([
+                    source: world.canonicalPath, levelDatSha256: sha.digest(new File(world, 'level.dat').bytes).encodeHex().toString(),
+                    withVoxy: withVoxy, sableUdpDisabled: disableUdp, faults: faults, sable: '2.0.5', create: '6.0.10',
+                    minecraft: minecraft_version, neoforge: neo_version, sodium: sodium_version,
+                    modClasses: environment['MOD_CLASSES'], classpath: classpath.files.collect { it.absolutePath }])
+            }
+        }
+    }
+}

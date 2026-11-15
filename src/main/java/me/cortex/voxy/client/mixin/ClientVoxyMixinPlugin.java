@@ -90,6 +90,14 @@ public class ClientVoxyMixinPlugin implements IMixinConfigPlugin {
             mixins.add("sable.MixinSableReacharoundCulling");
             mixins.add("sable.MixinSableDepthShim");
         }
+        if (me.cortex.voxy.client.compat.sable.SablePacketCompatGate.supported()) {
+            mixins.add("sable.MixinSableSnapshotContainer");
+            mixins.add("sable.MixinSableSnapshotPacket");
+            mixins.add("sable.MixinSableStartTrackingPacket");
+            mixins.add("sable.MixinSableStopTrackingPacket");
+            mixins.add("sable.MixinSableUdpClientHandler");
+            mixins.add("sable.MixinSableSnapshotWorld");
+        }
         if (valkyrienSkiesInstalled && !nvidiumInstalled) {
             mixins.add("sodium.MixinSodiumWorldRendererVS");
         } else {
