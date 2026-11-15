@@ -68,6 +68,9 @@ public class VoxyConfig {
     public int xaeroMapQueueRegions = 256;
     public float sectionRenderDistance = DEFAULT_SECTION_RENDER_DISTANCE;
     public boolean sableLodRendering = true;
+    public boolean sableLodForceLoading = false;
+    public int sableLodLoadDistanceChunks = 32;
+    public int sableLodLoadBudget = 4;
     // 可选模组的总开关和距离上限；0 表示使用完整 LOD 半径。
     public int aeronauticsContraptionMaxChunks = 0;
     public boolean distantTrains = true;
@@ -250,6 +253,9 @@ public class VoxyConfig {
     }
 
     public void sanitize() {
+        this.aeronauticsContraptionMaxChunks = Math.clamp(this.aeronauticsContraptionMaxChunks, 0, 192);
+        this.sableLodLoadDistanceChunks = Math.clamp(this.sableLodLoadDistanceChunks, 8, 192);
+        this.sableLodLoadBudget = Math.clamp(this.sableLodLoadBudget, 1, 64);
         this.pingwheelMaxDistanceBlocks = Math.clamp(this.pingwheelMaxDistanceBlocks, 0, 32768);
         this.cmdListHoldMaxFrames = Math.clamp(this.cmdListHoldMaxFrames, 2, 60);
         this.sectionArrayPoolMiB = Math.clamp(this.sectionArrayPoolMiB, 25, 1024);
@@ -324,7 +330,8 @@ public class VoxyConfig {
         SableContraptionRenderDistance.updateClientConfig(
                 this.isRenderingEnabled() && this.sableLodRendering,
                 this.sectionRenderDistance,
-                this.aeronauticsContraptionMaxChunks
+                this.aeronauticsContraptionMaxChunks,
+                this.sableLodForceLoading, this.sableLodLoadDistanceChunks, this.sableLodLoadBudget
         );
     }
 

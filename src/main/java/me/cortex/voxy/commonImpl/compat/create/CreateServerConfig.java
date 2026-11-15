@@ -1,5 +1,6 @@
 package me.cortex.voxy.commonImpl.compat.create;
 
+import me.cortex.voxy.commonImpl.compat.sable.SableContraptionRenderDistance;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.config.ModConfig;
@@ -30,6 +31,20 @@ public final class CreateServerConfig {
                      "rate automatically. 5 = default (4 samples/second).")
             .defineInRange("sampleIntervalTicks", 5, 1, 40);
 
+    public static final ModConfigSpec.BooleanValue SABLE_LOD_FORCE_LOADING = BUILDER
+            .comment("Actively load distant Sable structures. Disabled by default.",
+                     "Controls dedicated servers; single-player/LAN hosting uses the client settings.")
+            .define("sableLodForceLoading", false);
+
+    public static final ModConfigSpec.IntValue SABLE_LOD_LOAD_DISTANCE_CHUNKS = BUILDER
+            .comment("Sable active-loading radius in chunks, capped by Sable's tracking range.")
+            .defineInRange("sableLodLoadDistanceChunks", 32, 8, 192);
+
+    public static final ModConfigSpec.IntValue SABLE_LOD_LOAD_BUDGET = BUILDER
+            .comment("New Sable ticket and holding-chunk requests per tick per dimension.",
+                     "Limits new requests, not total loaded structures or simulation cost.")
+            .defineInRange("sableLodLoadBudget", 4, 1, 64);
+
     public static final ModConfigSpec SPEC = BUILDER.build();
 
     public static void register(ModContainer container, IEventBus modEventBus) {
@@ -51,6 +66,8 @@ public final class CreateServerConfig {
     }
 
     private static void push() {
+        SableContraptionRenderDistance.updateServerConfig(SABLE_LOD_FORCE_LOADING.get(),
+                SABLE_LOD_LOAD_DISTANCE_CHUNKS.get(), SABLE_LOD_LOAD_BUDGET.get());
         DistantTrainConfig.updateServerConfig(
                 DISTANT_TRAINS_ENABLED.get(),
                 MAX_TRAIN_STREAM_CHUNKS.get() * 16.0,

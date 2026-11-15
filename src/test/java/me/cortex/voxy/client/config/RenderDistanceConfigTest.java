@@ -116,6 +116,48 @@ class RenderDistanceConfigTest {
     }
 
     @Test
+    void sableSettingsRoundTripAndOldJsonDefaultsToNoActiveLoading() throws Exception {
+        Files.writeString(directory.resolve("voxy-config.json"), "{\"section_render_distance\":16}");
+        VoxyConfig old = loadJson();
+        assertTrue(old.sableLodRendering);
+        assertFalse(old.sableLodForceLoading);
+        assertEquals(32, old.sableLodLoadDistanceChunks);
+        assertEquals(4, old.sableLodLoadBudget);
+        CommentedConfig toml = attachToml("sableLodRendering = true\nsableLodForceLoading = true\n"
+                + "aeronauticsContraptionMaxChunks = 64\nsableLodLoadDistanceChunks = 24\nsableLodLoadBudget = 7\n");
+        invoke(VoxyNeoForgeConfig.class, "syncToVoxyConfig");
+        var saved = loadJson();
+        assertTrue(saved.sableLodForceLoading);
+        assertEquals(64, saved.aeronauticsContraptionMaxChunks);
+        assertEquals(24, saved.sableLodLoadDistanceChunks);
+        assertEquals(7, saved.sableLodLoadBudget);
+        config.sableLodRendering = false;
+        config.sableLodForceLoading = false;
+        config.sableLodLoadDistanceChunks = 192;
+        config.sableLodLoadBudget = 64;
+        invoke(VoxyNeoForgeConfig.class, "syncFromVoxyConfig");
+        assertFalse(toml.<Boolean>get("sableLodRendering"));
+        assertFalse(toml.<Boolean>get("sableLodForceLoading"));
+        assertEquals(192, toml.<Integer>get("sableLodLoadDistanceChunks"));
+        assertEquals(64, toml.<Integer>get("sableLodLoadBudget"));
+    }
+
+    @Test
+    void sableLoadingBoundsAreSanitizedBeforePublication() {
+        var settings = new VoxyConfig();
+        settings.sableLodLoadDistanceChunks = -1;
+        settings.sableLodLoadBudget = 1000;
+        settings.sanitize();
+        assertEquals(8, settings.sableLodLoadDistanceChunks);
+        assertEquals(64, settings.sableLodLoadBudget);
+        settings.sableLodLoadDistanceChunks = 1000;
+        settings.sableLodLoadBudget = -1;
+        settings.sanitize();
+        assertEquals(192, settings.sableLodLoadDistanceChunks);
+        assertEquals(1, settings.sableLodLoadBudget);
+    }
+
+    @Test
     void defaultsAndLegacyIntegerFilesRemainCompatible() throws Exception {
         writeJson("{}");
         assertEquals(16f, loadJson().sectionRenderDistance);

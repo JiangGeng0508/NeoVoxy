@@ -5,6 +5,7 @@ import me.cortex.voxy.client.VoxyClientNetwork;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.IGetVoxyRenderSystem;
 import me.cortex.voxy.commonImpl.VoxyCommon;
+import me.cortex.voxy.commonImpl.compat.sable.SableLoadingPressure;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.api.distmarker.Dist;
@@ -41,6 +42,7 @@ public class DistantGenerationManager {
     public static void onClientTick(ClientTickEvent.Post event) {
         if (!(VoxyCommon.getInstance() instanceof VoxyClientInstance instance)) {
             downstream = new Downstream(null, 0, 0, 0, 0);
+            SableLoadingPressure.publishClient(null, 0, 45_000_000L);
             return;
         }
         // Resolve the renderer on its owning client thread; the server reads only immutable counts.
@@ -49,6 +51,11 @@ public class DistantGenerationManager {
         downstream = new Downstream(instance, renderer == null ? 0 : renderer.getPendingMeshCount(),
                 network == null ? 0 : network.pressure(), renderer == null ? 0 : renderer.getMeshResultPressure(),
                 renderer == null ? 0 : renderer.getNodeQueuePressure());
+        var pressure = downstream;
+        SableLoadingPressure.publishClient(instance,
+                Math.max(pressure.mesh() / 2000.0, Math.max(pressure.network(),
+                        Math.max(pressure.meshMemory(), pressure.nodeQueues()))),
+                VoxyConfig.CONFIG.distantGenMaxMspt * 1_000_000L);
     }
 
     //ConcurrentHashMap only because the client command thread reads it for /voxy distantgen status;
