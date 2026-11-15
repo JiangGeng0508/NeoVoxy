@@ -55,11 +55,13 @@ public class UnifiedServiceThreadPool {
     }
 
     private void workerThread() {
-        this.selfBlock.acquire();
-
-        //We are exiting, remove self from list of threads
-        synchronized (this.threads) {
-            this.threads.remove(Thread.currentThread());
+        try {
+            this.selfBlock.acquire();
+        } finally {
+            // Failed workers must not remain in the list shutdown waits on.
+            synchronized (this.threads) {
+                this.threads.remove(Thread.currentThread());
+            }
         }
     }
 

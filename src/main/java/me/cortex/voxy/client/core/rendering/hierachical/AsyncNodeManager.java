@@ -3,7 +3,6 @@ package me.cortex.voxy.client.core.rendering.hierachical;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntConsumer;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import me.cortex.voxy.client.TimingStatistics;
 import me.cortex.voxy.client.core.gl.GlBuffer;
 import me.cortex.voxy.client.core.gl.shader.Shader;
@@ -30,7 +29,6 @@ import java.util.List;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
-import java.util.concurrent.locks.StampedLock;
 
 import static org.lwjgl.opengl.ARBUniformBufferObject.glBindBufferBase;
 import static org.lwjgl.opengl.GL30C.glUniform1ui;
@@ -197,40 +195,14 @@ public class AsyncNodeManager {
 
         int workDone = 0;
 
-        {
-            LongOpenHashSet add = null;
-            LongOpenHashSet rem = null;
-            long stamp = this.tlnLock.writeLock();
-
-            if (!this.tlnAdd.isEmpty()) {
-                add = new LongOpenHashSet(this.tlnAdd);
-                this.tlnAdd.clear();
-            }
-            if (!this.tlnRem.isEmpty()) {
-                rem = new LongOpenHashSet(this.tlnRem);
-                this.tlnRem.clear();
-            }
-
-            this.tlnLock.unlockWrite(stamp);
-            int work = 0;
-            if (rem != null) {
-                var iter = rem.longIterator();
-                while (iter.hasNext()) {
-                    this.manager.removeTopLevelNode(iter.nextLong());
-                    work++;
-                }
-            }
-
-            if (add != null) {
-                var iter = add.longIterator();
-                while (iter.hasNext()) {
-                    this.manager.insertTopLevelNode(iter.nextLong());
-                    work++;
-                }
-            }
-
-            workDone += work;
+        int topLevelWork = this.topLevelQueue.drain(this.topLevelBatch);
+        for (int i = 0; i < this.topLevelBatch.removals; i++) {
+            this.manager.removeTopLevelNode(this.topLevelBatch.positions[i]);
         }
+        for (int i = this.topLevelBatch.removals; i < topLevelWork; i++) {
+            this.manager.insertTopLevelNode(this.topLevelBatch.positions[i]);
+        }
+        workDone += topLevelWork;
 
         int childWork = this.router.drainChildUpdates(this.manager::processChildChange, 4096);
 
@@ -597,9 +569,12 @@ public class AsyncNodeManager {
 
     private final NodeBatchQueue removeBatchQueue = new NodeBatchQueue(128L << 10, 64, this::addWork);
 
-    private final StampedLock tlnLock = new StampedLock();
-    private final LongOpenHashSet tlnAdd = new LongOpenHashSet();
-    private final LongOpenHashSet tlnRem = new LongOpenHashSet();
+    private final TopLevelNodeQueue topLevelQueue = new TopLevelNodeQueue(this::changeTopLevelWork);
+    private final TopLevelNodeQueue.Batch topLevelBatch = new TopLevelNodeQueue.Batch();
+
+    private void changeTopLevelWork(int delta) {
+        if (this.workCounter.getAndAdd(delta) == 0 && delta > 0) LockSupport.unpark(this.thread);
+    }
 
     private void addWork() {
         if (!this.running) {
@@ -629,36 +604,12 @@ public class AsyncNodeManager {
 
     public void addTopLevel(long section) {//Only called from render thread
         if (!this.running) throw new IllegalStateException("Not running");
-        long stamp = this.tlnLock.writeLock();
-        int state = 0;
-        if (!this.tlnRem.remove(section)) {
-            state += this.tlnAdd.add(section)?1:0;
-        } else {
-            state -= 1;
-        }
-        if (state != 0) {
-            if (this.workCounter.getAndAdd(state) == 0) {
-                LockSupport.unpark(this.thread);
-            }
-        }
-        this.tlnLock.unlockWrite(stamp);
+        this.topLevelQueue.add(section);
     }
 
     public void removeTopLevel(long section) {//Only called from render thread
         if (!this.running) throw new IllegalStateException("Not running");
-        long stamp = this.tlnLock.writeLock();
-        int state = 0;
-        if (!this.tlnAdd.remove(section)) {
-            state += this.tlnRem.add(section)?1:0;
-        } else {
-            state -= 1;
-        }
-        if (state != 0) {
-            if (this.workCounter.getAndAdd(state) == 0) {
-                LockSupport.unpark(this.thread);
-            }
-        }
-        this.tlnLock.unlockWrite(stamp);
+        this.topLevelQueue.remove(section);
     }
 
     //==================================================================================================================
@@ -673,6 +624,7 @@ public class AsyncNodeManager {
         synchronized (this.geometryUpdateQueue) {
             this.running = false;
         }
+        this.topLevelQueue.close();
         this.router.closeChildUpdates();
         LockSupport.unpark(this.thread);
         try {
@@ -721,20 +673,23 @@ public class AsyncNodeManager {
                 + (s.removalReservedBytes() >> 10) + "/128; actual " + (s.nativeBytes() >> 10));
         debug.add("Node batches request/removal, deferred: " + s.requestEntries() + "/" + s.removalEntries() + ", " + s.deferred());
         debug.add("Node child pending/watches/coalesced: " + s.children().pending() + "/" + s.children().watches() + "/" + s.children().coalesced());
+        debug.add("Node top-level add/remove pending, heap arrays/scratch KiB: " + s.topLevel().additions() + "/"
+                + s.topLevel().removals() + ", " + (s.topLevel().heapArrayBytes() >> 10) + "/" + (s.topLevel().scratchBytes() >> 10));
         debug.add("Node child heap arrays/scratch KiB: " + (s.children().heapArrayBytes() >> 10) + "/" + (s.children().scratchBytes() >> 10));
     }
 
     public record QueueStats(long nativeBytes, long requestReservedBytes, long removalReservedBytes,
                              int requestEntries, int removalEntries, long deferred,
-                             SectionUpdateRouter.ChildStats children, double pressure) {}
+                             SectionUpdateRouter.ChildStats children, TopLevelNodeQueue.Stats topLevel, double pressure) {}
 
     public QueueStats getQueueStats() {
         var requests = this.requestBatchQueue.stats();
         var removals = this.removeBatchQueue.stats();
         var children = this.router.childStats();
+        var topLevel = this.topLevelQueue.stats();
         return new QueueStats(requests.nativeBytes() + removals.nativeBytes(), requests.reservedBytes(), removals.reservedBytes(),
-                requests.entries(), removals.entries(), requests.refused() + removals.refused(), children,
-                Math.max(children.pressure(), Math.max(requests.pressure(), removals.pressure())));
+                requests.entries(), removals.entries(), requests.refused() + removals.refused(), children, topLevel,
+                Math.max(topLevel.pressure(), Math.max(children.pressure(), Math.max(requests.pressure(), removals.pressure()))));
     }
 
     public long getSyncNativeBytes() {

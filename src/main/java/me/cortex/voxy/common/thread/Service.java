@@ -53,15 +53,23 @@ public class Service {
             this.running++;
         }
         long start = System.nanoTime();
-        TaskTiming.record(this.queueTimingName, queued, start);
         try {
+            TaskTiming.record(this.queueTimingName, queued, start);
             if (!this.executor.run()) throw new IllegalStateException("Executor failed to run");
             return true;
         } finally {
-            TaskTiming.record(this.workTimingName, start, System.nanoTime());
-            synchronized (this) {
-                this.running--;
-                this.notifyAll();
+            try {
+                TaskTiming.record(this.workTimingName, start, System.nanoTime());
+            } finally {
+                try {
+                    // The invocation owns this permit even when its factory or task fails.
+                    this.sm.remJobs(1);
+                } finally {
+                    synchronized (this) {
+                        this.running--;
+                        this.notifyAll();
+                    }
+                }
             }
         }
     }
@@ -91,15 +99,24 @@ public class Service {
             this.isStopping = true;
         }
         this.sm.removeService(this);//Remove the service this is so that new jobs are never executed
-        synchronized (this) {
-            while (this.running != 0) {
-                try { this.wait(); }
-                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
+        int remaining;
+        boolean interrupted = Thread.interrupted();
+        try {
+            synchronized (this) {
+                while (this.running != 0) {
+                    try { this.wait(); }
+                    catch (InterruptedException e) { interrupted = true; }
+                }
             }
+            try {
+                this.executor.shutdown();//Await shutdown of all running jobs
+            } finally {
+                try { remaining = this.drain(); }
+                finally { this.isLive = false; }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
-        this.executor.shutdown();//Await shutdown of all running jobs
-        int remaining = this.drain();
-        this.isLive = false;//Mark the service as dead
         return remaining;
     }
 

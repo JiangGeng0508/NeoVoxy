@@ -4,6 +4,8 @@ Before timed frames, `SectionSnapshotCheck` meshes air, stone, glass, water and 
 
 Each client tick also checks node request/removal readback reservations (16 KiB/128 KiB, at most 64 batches each), actual native copy bytes, and coalesced child notifications against registered watches. `nodeQueues` records sampled maxima; a sampled zero for removals or deferrals means that path was not observed in this scene. CPU tests separately cover capacity rejection, recovery and shutdown races.
 
+The same report includes pending top-level additions/removals, retained key/link array capacity and coalescing. The fixture checks the 2 KiB reusable batch buffer; CPU tests verify the 256-operation batch boundary and final state after concurrent camera changes. Pending top-level events have a generation pressure target, not a hard capacity limit.
+
 The init script writes a fresh Voxy config with background generation disabled, matching the historical local fixture and preventing unrelated terrain generation from changing the workload. Production defaults are unchanged. The summarizer requires this metadata, renderer shutdown and a successful process exit; a forced stop never counts as a passing run. Background-generation shutdown is a separate game acceptance scenario.
 
 Run from the repository root with Java 21 and an existing Minecraft 1.21.1 world:

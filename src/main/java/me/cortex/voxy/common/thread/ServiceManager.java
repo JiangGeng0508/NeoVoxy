@@ -81,7 +81,6 @@ public class ServiceManager {
                         // recursively on this same thread while waiting on a pooled semaphore.
                         if (--ctx.remaining == 0) advance(ctx, services);
                         if (service.runJob()) {
-                            this.remJobs(1);
                             return 0;
                         }
                         raced = true;

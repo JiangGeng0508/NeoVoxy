@@ -28,6 +28,8 @@ def validate_profile(data, metadata, log, profile):
             f"{profile}: node requests not exercised or over capacity")
     require(0 <= nodes["peakRemovalReservedBytes"] <= 128 * 1024 and nodes["peakChildHeapArrays"] > 0,
             f"{profile}: node removal budget or child watch storage")
+    require(nodes["peakTopLevelPending"] >= 0 and nodes["peakTopLevelHeapArrays"] > 0
+            and nodes["topLevelCoalesced"] >= 0, f"{profile}: top-level queue accounting missing")
     ingest = data["ingestQueue"]
     require(ingest["samples"] > 0 and ingest["peakAccountedBytes"] > 0, f"{profile}: ingest queue not exercised")
     mesh = data["meshResultBudget"]

@@ -52,6 +52,7 @@ public final class ModelLodBenchmark {
     private static long meshBudgetSamples, meshPeakNativeBytes, meshPeakHeapBytes, meshPeakEntries;
     private static long ingestSamples, ingestPeakBytes, ingestCoalesced, ingestRefused, ingestOverTarget;
     private static long nodeSamples, nodePeakRequestBytes, nodePeakRemovalBytes, nodePeakChildArrays, nodePeakChildPending, nodeDeferred;
+    private static long nodePeakTopLevelPending, nodePeakTopLevelArrays, nodeTopLevelCoalesced;
     private record CapturedSource(String name, DistantMesh mesh, long captureNanos) {}
     private static final List<CapturedSource> capturedSources = new ArrayList<>();
 
@@ -97,6 +98,12 @@ public final class ModelLodBenchmark {
                 check(nodes.requestEntries() >= 0 && nodes.requestEntries() <= 64
                         && nodes.removalEntries() >= 0 && nodes.removalEntries() <= 64, "node batch entries");
                 check(nodes.children().pending() >= 0 && nodes.children().pending() <= nodes.children().watches(), "child notification ownership");
+                var topLevel = nodes.topLevel();
+                check(topLevel.additions() >= 0 && topLevel.removals() >= 0 && topLevel.scratchBytes() == 2048,
+                        "top-level queue accounting");
+                nodePeakTopLevelPending = Math.max(nodePeakTopLevelPending, topLevel.additions() + topLevel.removals());
+                nodePeakTopLevelArrays = Math.max(nodePeakTopLevelArrays, topLevel.heapArrayBytes());
+                nodeTopLevelCoalesced = Math.max(nodeTopLevelCoalesced, topLevel.coalesced());
                 nodeSamples++;
                 nodePeakRequestBytes = Math.max(nodePeakRequestBytes, nodes.requestReservedBytes());
                 nodePeakRemovalBytes = Math.max(nodePeakRemovalBytes, nodes.removalReservedBytes());
@@ -391,7 +398,9 @@ public final class ModelLodBenchmark {
         check(nodeSamples > 0 && nodePeakRequestBytes > 0 && nodePeakChildArrays > 0, "node queues were not exercised");
         report.put("nodeQueues", Map.of("samples", nodeSamples, "peakRequestReservedBytes", nodePeakRequestBytes,
                 "peakRemovalReservedBytes", nodePeakRemovalBytes, "peakChildHeapArrays", nodePeakChildArrays,
-                "peakChildPending", nodePeakChildPending, "deferred", nodeDeferred));
+                "peakChildPending", nodePeakChildPending, "deferred", nodeDeferred,
+                "peakTopLevelPending", nodePeakTopLevelPending, "peakTopLevelHeapArrays", nodePeakTopLevelArrays,
+                "topLevelCoalesced", nodeTopLevelCoalesced));
         report.put("scope", "Same captured Create geometry, full vs adaptive mesh policy in one binary; actual shader pipeline renders an offscreen scene during normal Minecraft frames. GPU timers cover scene draws. frameNs is RenderFrameEvent Pre/Post wall time including the scene and normal game rendering, excluding presentation/vsync. CPU payload excludes Java object overhead and is freed after upload; shared index/FBO/texture memory is common to both modes.");
         Files.writeString(Path.of("results.json"), new GsonBuilder().setPrettyPrinting().create().toJson(report));
         for (var fixture : fixtures) { fixture.full.free(); fixture.lod.free(); }

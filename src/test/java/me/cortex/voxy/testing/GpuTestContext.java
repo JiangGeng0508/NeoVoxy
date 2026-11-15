@@ -42,7 +42,6 @@ public final class GpuTestContext implements AutoCloseable {
             if (context.window == 0) throw new IllegalStateException("OpenGL 4.6 context unavailable");
             glfwMakeContextCurrent(context.window);
             var capabilities = GL.createCapabilities();
-            if (!capabilities.OpenGL46) throw new IllegalStateException("OpenGL 4.6 is required");
             var environment = new LinkedHashMap<String, Object>();
             environment.put("suite", suite);
             environment.put("vendor", glGetString(GL_VENDOR));
@@ -50,9 +49,12 @@ public final class GpuTestContext implements AutoCloseable {
             environment.put("version", glGetString(GL_VERSION));
             environment.put("glsl", glGetString(GL_SHADING_LANGUAGE_VERSION));
             environment.put("shaderInt64", capabilities.GL_ARB_gpu_shader_int64);
+            environment.put("openGL46", capabilities.OpenGL46);
             environment.put("java", System.getProperty("java.version"));
             environment.put("os", System.getProperty("os.name"));
             System.out.println("GPU_ENV " + new Gson().toJson(environment));
+            if (!capabilities.OpenGL46) throw new IllegalStateException("OpenGL 4.6 is required; renderer="
+                    + glGetString(GL_RENDERER) + ", version=" + glGetString(GL_VERSION));
             return context;
         } catch (Throwable failure) {
             try { context.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
