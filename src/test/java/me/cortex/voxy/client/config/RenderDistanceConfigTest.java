@@ -3,6 +3,7 @@ package me.cortex.voxy.client.config;
 import com.electronwill.nightconfig.core.CommentedConfig;
 import com.electronwill.nightconfig.toml.TomlParser;
 import com.electronwill.nightconfig.toml.TomlWriter;
+import com.google.gson.JsonParser;
 import me.cortex.voxy.client.RenderStatistics;
 import me.cortex.voxy.common.world.WorldSection;
 import me.cortex.voxy.commonImpl.VoxyCommon;
@@ -113,6 +114,30 @@ class RenderDistanceConfigTest {
             invoke(VoxyNeoForgeConfig.class, "syncFromVoxyConfig");
             assertEquals((float) distance, VoxyNeoForgeConfig.getSectionRenderDistance());
         }
+    }
+
+    @Test
+    void legacyExtendedRequestsAreDiscardedWithoutChangingDistantGeneration() throws Exception {
+        writeJson("{\"enable_extended_request_distance\":true,\"request_distance\":48,"
+                + "\"distant_gen_enabled\":true,\"distant_gen_radius\":128}");
+        VoxyConfig loaded = loadJson();
+        assertTrue(loaded.distantGenEnabled);
+        assertEquals(128, loaded.distantGenRadius);
+        loaded.save();
+        var saved = JsonParser.parseString(Files.readString(directory.resolve("voxy-config.json"))).getAsJsonObject();
+        assertFalse(saved.has("enable_extended_request_distance"));
+        assertFalse(saved.has("request_distance"));
+        assertTrue(saved.get("distant_gen_enabled").getAsBoolean());
+        assertEquals(128, saved.get("distant_gen_radius").getAsInt());
+
+        CommentedConfig toml = attachToml("enableExtendedRequestDistance = true\nrequestDistance = 48\n"
+                + "distantGenEnabled = true\ndistantGenRadius = 128\n");
+        assertFalse(toml.contains("enableExtendedRequestDistance"));
+        assertFalse(toml.contains("requestDistance"));
+        invoke(VoxyNeoForgeConfig.class, "syncToVoxyConfig");
+        assertTrue(config.distantGenEnabled);
+        assertEquals(128, config.distantGenRadius);
+        assertEquals(128, loadJson().distantGenRadius);
     }
 
     @Test

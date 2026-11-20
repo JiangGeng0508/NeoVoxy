@@ -38,8 +38,6 @@ public class VoxyConfig {
     public static final float MIN_SECTION_RENDER_DISTANCE = 0.625f;
     public static final float MAX_SECTION_RENDER_DISTANCE = 64.0f;
     public static final float DEFAULT_SECTION_RENDER_DISTANCE = 16.0f;
-    public static final int MIN_REQUEST_DISTANCE = 8;
-    public static final int MAX_REQUEST_DISTANCE = 48;
     public static final int MAX_CLOUD_DISTANCE = 128;
     public static final float MIN_SUBDIVISION_SIZE = 28.0f;
     public static final float MAX_SUBDIVISION_SIZE = 1024.0f;
@@ -126,8 +124,6 @@ public class VoxyConfig {
     public int distantGenMaxInFlight = 16;
     // Only start new chunks while the server's average tick time is below this (milliseconds).
     public int distantGenMaxMspt = 45;
-    public boolean enableExtendedRequestDistance = false;
-    public int requestDistance = 48;
     public String ssaoMode;
     public boolean useEnvironmentalFog = true;
     public String leafLodMode = "balanced";
@@ -144,11 +140,6 @@ public class VoxyConfig {
     public int sectionArrayPoolMiB = 100;
     public boolean experimentalOpaqueNearFirst = false;
     public boolean experimentalChunkMaskHalfRes = false;
-
-    /** 返回经过范围修正的扩展区块请求距离。 */
-    public int getRequestDistance() {
-        return Math.clamp(this.requestDistance, MIN_REQUEST_DISTANCE, MAX_REQUEST_DISTANCE);
-    }
 
     /** 将 LOD 半径转换为远景实体使用的方块距离。 */
     public int getFarEntityRenderDistanceBlocks() {
@@ -263,7 +254,6 @@ public class VoxyConfig {
         this.sectionRenderDistance = Math.clamp(this.sectionRenderDistance,
                 MIN_SECTION_RENDER_DISTANCE, MAX_SECTION_RENDER_DISTANCE);
         this.setRenderQualityLevel(this.getRenderQualityLevel());
-        this.requestDistance = Math.clamp(this.requestDistance, MIN_REQUEST_DISTANCE, MAX_REQUEST_DISTANCE);
         // Older builds measured this percentage against one sixteenth of the LOD radius.
         if (this.fogDistancePercent > 200) {
             this.fogDistancePercent = Math.max(5, Math.round(this.fogDistancePercent / 16.0f));

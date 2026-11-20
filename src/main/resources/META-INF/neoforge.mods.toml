@@ -23,9 +23,6 @@ config="client.voxy.mixins.json"
 [[mixins]]
 config="iris.voxy.mixins.json"
 
-[[mixins]]
-config="fakesight.voxy.mixins.json"
-
 [[accessTransformers]]
 file="META-INF/accesstransformer.cfg"
 

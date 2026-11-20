@@ -71,15 +71,6 @@ public class VoxyNeoForgeConfig {
             .comment("Safety distance between the handoff outer edge and vanilla render distance, in blocks")
             .defineInRange("lodBoundaryInset", 8, 8, 32);
 
-    private static final ModConfigSpec.BooleanValue ENABLE_EXTENDED_REQUEST_DISTANCE = BUILDER
-            .comment("Enable FakeSight-style extended chunk requests for Voxy ingestion")
-            .define("enableExtendedRequestDistance", false);
-
-    private static final ModConfigSpec.IntValue REQUEST_DISTANCE = BUILDER
-            .comment("Requested chunk radius. Higher values increase world-generation load.")
-            .defineInRange("requestDistance", 48,
-                    VoxyConfig.MIN_REQUEST_DISTANCE, VoxyConfig.MAX_REQUEST_DISTANCE);
-
     // ---- 远景生成（仅单人/集成服务器） --------------------------------
     private static final ModConfigSpec.BooleanValue DISTANT_GEN_ENABLED = BUILDER
             .comment("Keep the integrated server generating chunks around the player so Voxy can",
@@ -300,8 +291,6 @@ public class VoxyNeoForgeConfig {
         VoxyConfig.CONFIG.enableLodBoundaryFade = ENABLE_LOD_BOUNDARY_FADE.get();
         VoxyConfig.CONFIG.lodBoundaryFadeLength = LOD_BOUNDARY_FADE_LENGTH.get();
         VoxyConfig.CONFIG.lodBoundaryInset = LOD_BOUNDARY_INSET.get();
-        VoxyConfig.CONFIG.enableExtendedRequestDistance = ENABLE_EXTENDED_REQUEST_DISTANCE.get();
-        VoxyConfig.CONFIG.requestDistance = REQUEST_DISTANCE.get();
         VoxyConfig.CONFIG.distantGenEnabled = DISTANT_GEN_ENABLED.get();
         VoxyConfig.CONFIG.distantGenRadius = DISTANT_GEN_RADIUS.get();
         VoxyConfig.CONFIG.distantGenMaxInFlight = DISTANT_GEN_MAX_IN_FLIGHT.get();
@@ -366,8 +355,6 @@ public class VoxyNeoForgeConfig {
         ENABLE_LOD_BOUNDARY_FADE.set(VoxyConfig.CONFIG.enableLodBoundaryFade);
         LOD_BOUNDARY_FADE_LENGTH.set(VoxyConfig.CONFIG.lodBoundaryFadeLength);
         LOD_BOUNDARY_INSET.set(VoxyConfig.CONFIG.lodBoundaryInset);
-        ENABLE_EXTENDED_REQUEST_DISTANCE.set(VoxyConfig.CONFIG.enableExtendedRequestDistance);
-        REQUEST_DISTANCE.set(VoxyConfig.CONFIG.requestDistance);
         DISTANT_GEN_ENABLED.set(VoxyConfig.CONFIG.distantGenEnabled);
         DISTANT_GEN_RADIUS.set(VoxyConfig.CONFIG.distantGenRadius);
         DISTANT_GEN_MAX_IN_FLIGHT.set(VoxyConfig.CONFIG.distantGenMaxInFlight);
