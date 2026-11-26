@@ -132,6 +132,8 @@ public final class Mipper {
         long differingBlockBits = (i000 ^ i100) | (i000 ^ i001) | (i000 ^ i101)
                 | (i000 ^ i010) | (i000 ^ i110) | (i000 ^ i011) | (i000 ^ i111);
         if ((differingBlockBits & BLOCK_ID_MASK) == 0L) {
+            // Equal packed voxels already have the representative biome and aggregate light.
+            if (differingBlockBits == 0L) return i000;
             return uniformBlock(i000, i100, i001, i101, i010, i110, i011, i111, mapper);
         }
 

@@ -41,6 +41,29 @@ class MipperTest {
     }
 
     @Test
+    void preservesIdenticalVoxelsAfterRestoringPendingSurfaces() {
+        long litStone = Mapper.withLight(this.stone, 0xA3);
+        long[] children = new long[8];
+        for (long voxel : new long[]{Mapper.airWithLight(0xAF), litStone, this.water}) {
+            Arrays.fill(children, voxel);
+            assertEquals(voxel, mip(children));
+        }
+
+        Arrays.fill(children, Mapper.makeSurfaceCarrier(litStone));
+        assertEquals(litStone, mip(children));
+    }
+
+    @Test
+    void equalBlockIdsStillRespectDifferencesInBiomeAndLight() {
+        long upperBiome = Mapper.withBlockBiome(this.stone, Mapper.getBlockId(this.stone), 5);
+        assertEquals(upperBiome, mip(this.stone, this.stone, this.stone, this.stone,
+                upperBiome, this.stone, this.stone, this.stone));
+
+        long darkAir = Mapper.airWithLight(0xA0);
+        assertEquals(Mapper.airWithLight(0x2F), mip(darkAir, darkAir, AIR, AIR, AIR, AIR, AIR, AIR));
+    }
+
+    @Test
     void preservesEveryHalfOccupiedArrangementWithoutFillingMinoritySolids() {
         for (int mask = 0; mask < 256; mask++) {
             long[] children = new long[8];
