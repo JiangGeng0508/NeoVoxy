@@ -19,6 +19,11 @@ public final class Mipper {
     private Mipper() {
     }
 
+    /** Properties of a mapped block that affect the mip result, including across registry reloads. */
+    public static int blockMetadata(Mapper mapper, int blockId) {
+        return metadata(SCRATCH.get(), mapper, blockId);
+    }
+
     private static int metadata(Scratch scratch, Mapper mapper, int blockId) {
         if (scratch.mapper != mapper) {
             scratch.mapper = mapper;

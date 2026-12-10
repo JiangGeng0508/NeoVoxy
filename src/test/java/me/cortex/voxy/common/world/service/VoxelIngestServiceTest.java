@@ -1,6 +1,7 @@
 package me.cortex.voxy.common.world.service;
 
 import me.cortex.voxy.common.config.section.SectionSerializationStorage;
+import me.cortex.voxy.common.config.section.SectionStorage;
 import me.cortex.voxy.common.config.storage.inmemory.MemoryStorageBackend;
 import me.cortex.voxy.common.thread.ServiceManager;
 import me.cortex.voxy.common.world.WorldEngine;
@@ -32,8 +33,10 @@ class VoxelIngestServiceTest {
         boolean stopped;
         Fixture() { this(section -> {}, IngestTaskQueue.HEAP_TARGET, IngestTaskQueue.TASK_TARGET); }
         Fixture(Consumer<LevelChunkSection> beforeConvert, long bytes, int tasks) {
-            var storage = new SectionSerializationStorage(new MemoryStorageBackend());
-            world = new WorldEngine(storage);
+            this(new SectionSerializationStorage(new MemoryStorageBackend()), false, beforeConvert, bytes, tasks);
+        }
+        Fixture(SectionStorage storage, boolean reuse, Consumer<LevelChunkSection> beforeConvert, long bytes, int tasks) {
+            world = new WorldEngine(storage, null, reuse);
             world.setSaveCallback((w, section, nonBlocking, acquired) -> {
                 storage.saveSection(section); section.setNotDirty(); return false;
             });

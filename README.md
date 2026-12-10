@@ -34,6 +34,7 @@ Iris `1.8.12` 发布包仍引用 Sodium 已移除的 `SodiumGameOptions`，与�
 - 集成服/局域网主机的**远处区块后台生成**（Distant Generation），默认开启，持续向 LoD 存储写入地形
 - 世界导入（World / Bobby / Raw / Zip / Current / Distant Horizons SQLite）
 - 单人世界与服务器世界的本地 LoD 数据路径管理
+- BorderWarp 环绕维度可复用已有的普通地形区段转换结果。相同的方块、群系与光照快照在不同显示坐标共享体素和四级降采样数据。带位置相关材质的区段按当前位置重新转换。默认 RocksDB 存储可在重进世界后继续复用，F3 的 `Wrapped terrain conversions reused` 显示当前引擎的命中次数。
 - 专用服务器地形同步（两端安装 Voxy）：握手后从服务端拉取已有 LoD；握手等待或请求窗口满时保留请求并重试，缓存服务端确认的缺失结果以减少重复请求；更新按区段合并，映射、响应和广播共享发送预算，拥塞后从存储补发
 - Iris 光影兼容（光影包可通过 `voxy.json` 提供 LoD 片元着色器补丁）
 - 远处实体渲染：远距离玩家 / 载具快照渲染（服务端同样安装 Voxy 时可用）

@@ -125,15 +125,16 @@ public class VoxelIngestService {
             if (section.hasOnlyAir() && task.blockLight==null && task.skyLight==null) {//If the chunk section has lighting data, propagate it
                 WorldUpdater.insertUpdate(task.world, vs.uniformAir(me.cortex.voxy.common.world.other.Mapper.airWithLight(0x0F)));
             } else {
-                VoxelizedSection csec = WorldConversionFactory.convert(
-                        vs,
-                        task.world.getMapper(),
-                        section.getStates(),
-                        section.getBiomes(),
-                        getLightingSupplier(task)
-                );
-                WorldVoxilizedSectionMipper.mipSection(csec, task.world.getMapper());
-                WorldUpdater.insertUpdate(task.world, csec);
+                var cache = task.world.ingestCache;
+                var mapper = task.world.getMapper();
+                byte[] inputs = cache != null && canReuseTerrain(task)
+                        ? VoxelizedSectionCache.inputs(mapper, section, task.blockLight, task.skyLight) : null;
+                if (inputs == null || !cache.restore(inputs, vs)) {
+                    vs = WorldConversionFactory.convert(vs, mapper, section.getStates(), section.getBiomes(), getLightingSupplier(task));
+                    WorldVoxilizedSectionMipper.mipSection(vs, mapper);
+                    if (inputs != null) cache.remember(inputs, vs);
+                }
+                WorldUpdater.insertUpdate(task.world, vs);
             }
             ok = true;
         } finally {
@@ -152,6 +153,14 @@ public class VoxelIngestService {
                 }
             }
         }
+    }
+
+    private static boolean canReuseTerrain(IngestSection task) {
+        // Material overrides can differ at two positions with identical Minecraft palettes.
+        return task.compatibilityMask == 0 && !DomumOrnamentumCompat.hasSectionMappings()
+                && me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.activeSectionIds() == null
+                && me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.activeSectionIds() == null
+                && me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.activeHolders() == null;
     }
 
     private static void finish(IngestSection task, boolean success) {

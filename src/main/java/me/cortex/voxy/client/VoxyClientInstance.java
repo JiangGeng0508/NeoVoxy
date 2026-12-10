@@ -16,7 +16,9 @@ import me.cortex.voxy.commonImpl.WorldIdentifier;
 import me.cortex.voxy.common.world.WorldSection;
 import net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.storage.LevelResource;
+import net.neoforged.fml.ModList;
 
 import java.nio.file.Path;
 
@@ -69,6 +71,21 @@ public class VoxyClientInstance extends VoxyInstance {
     @Override
     protected ImportManager createImportManager() {
         return new ClientImportManager();
+    }
+
+    @Override
+    protected boolean reuseIngestedSections(WorldIdentifier identifier) {
+        if (!ModList.get().isLoaded("borderwarp")) return false;
+        try {
+            // The same per-dimension decision that selects BorderWarp's isolated view database.
+            // Resolve once at engine creation, outside the ingest workers and the render loop.
+            var compat = Class.forName("com.zinzinc.borderwarp.client.compat.VoxyCompatibility");
+            return compat.getMethod("bounds", ResourceLocation.class)
+                    .invoke(null, identifier.key.location()) != null;
+        } catch (ReflectiveOperationException | LinkageError error) {
+            Logger.warn("Could not query BorderWarp topology for section reuse", error);
+            return false;
+        }
     }
 
     @Override

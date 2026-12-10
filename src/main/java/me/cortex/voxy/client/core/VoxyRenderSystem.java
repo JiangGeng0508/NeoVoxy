@@ -870,6 +870,7 @@ public class VoxyRenderSystem {
     }
 
     public void addDebugInfo(List<String> debug) {
+        if (this.worldIn.ingestCache != null) debug.add("Wrapped terrain conversions reused: " + this.worldIn.ingestCache.hits());
         me.cortex.voxy.client.compat.create.DistantMesh.addDebug(debug);
         debug.add("Buf/Tex [#/Mb]: [" + GlBuffer.getCount() + "/" + (GlBuffer.getTotalSize()/1_000_000) + "],[" + GlTexture.getCount() + "/" + (GlTexture.getEstimatedTotalSize()/1_000_000)+"]");
         //Sodium-visible sections drive the hole-punch mask's fill cost (see the "CB" GPU marker)

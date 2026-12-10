@@ -5,6 +5,7 @@ import me.cortex.voxy.common.config.section.SectionStorage;
 import me.cortex.voxy.common.util.TrackedObject;
 import me.cortex.voxy.common.world.other.BeaconIndex;
 import me.cortex.voxy.common.world.other.Mapper;
+import me.cortex.voxy.common.world.service.VoxelizedSectionCache;
 import me.cortex.voxy.commonImpl.VoxyInstance;
 import org.jetbrains.annotations.Nullable;
 
@@ -38,6 +39,7 @@ public class WorldEngine {
     private final TrackedObject thisTracker = TrackedObject.createTrackedObject(this);
 
     public final SectionStorage storage;
+    public final @Nullable VoxelizedSectionCache ingestCache;
     private final Mapper mapper;
     private final ActiveSectionTracker sectionTracker;
     private ISectionChangeCallback dirtyCallback;
@@ -89,10 +91,15 @@ public class WorldEngine {
     }
 
     public WorldEngine(SectionStorage storage, @Nullable VoxyInstance instance) {
+        this(storage, instance, false);
+    }
+
+    public WorldEngine(SectionStorage storage, @Nullable VoxyInstance instance, boolean reuseIngestedSections) {
         this.instanceIn = instance;
 
         this.storage = storage;
         this.mapper = new Mapper(this.storage);
+        this.ingestCache = reuseIngestedSections ? new VoxelizedSectionCache(storage) : null;
         this.beaconIndex = new BeaconIndex(this.storage);
         // 6 位分片索引使活动区块缓存拥有 64 个独立映射，减少并发访问冲突。
         this.sectionTracker = new ActiveSectionTracker(6, storage::loadSection,
@@ -245,6 +252,7 @@ public class WorldEngine {
 
         this.sectionTracker.clearSecondaryCache();
 
+        if (this.ingestCache != null) this.ingestCache.close();
         this.thisTracker.free();
         try {
             this.mapper.close();
