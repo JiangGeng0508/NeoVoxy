@@ -20,6 +20,8 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
@@ -44,6 +46,19 @@ public final class FramedBlocksCompat {
     private static final Map<Mapper, Map<Integer, CompoundTag>> DESCRIPTORS = new ConcurrentHashMap<>();
     private static final Map<Mapper, Map<Integer, DomumOrnamentumCompat.BakePlan>> BAKE_PLANS =
             new ConcurrentHashMap<>();
+
+    /** Immutable adapter input captured before a LevelChunk can be unloaded. */
+    public record CapturedBlockEntity(int x, int y, int z, CompoundTag updateTag) {
+        public CapturedBlockEntity {
+            updateTag = updateTag == null ? null : updateTag.copy();
+        }
+
+        public long estimatedBytes() {
+            return 64L + (updateTag == null ? 0 : updateTag.toString().length() * 2L);
+        }
+    }
+
+    private static final CapturedBlockEntity[] NO_CAPTURED_BLOCK_ENTITIES = new CapturedBlockEntity[0];
 
     private static final ClassValue<Optional<Method>> MODEL_DATA_METHODS = new ClassValue<>() {
         @Override
@@ -70,14 +85,38 @@ public final class FramedBlocksCompat {
         return id != null && VARIANT_TYPE.equals(id.getNamespace());
     }
 
-    public static void beginSection(Mapper mapper, SectionStorage storage, LevelChunk chunk,
+    /** Capture only the update tags needed by queued conversion jobs. */
+    public static CapturedBlockEntity[] captureBlockEntities(LevelChunk chunk) {
+        if (!LOADED || chunk == null || chunk.getBlockEntities().isEmpty()) {
+            return NO_CAPTURED_BLOCK_ENTITIES;
+        }
+        List<CapturedBlockEntity> captured = new ArrayList<>();
+        for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
+            if (!blockEntity.getClass().getName().startsWith(PACKAGE_PREFIX)) continue;
+            var level = blockEntity.getLevel();
+            if (level == null) continue;
+            try {
+                CompoundTag updateTag = blockEntity.getUpdateTag(level.registryAccess()).copy();
+                updateTag.remove("x");
+                updateTag.remove("y");
+                updateTag.remove("z");
+                updateTag.remove("id");
+                captured.add(new CapturedBlockEntity(blockEntity.getBlockPos().getX(), blockEntity.getBlockPos().getY(),
+                        blockEntity.getBlockPos().getZ(), updateTag));
+            } catch (Throwable ignored) {
+            }
+        }
+        return captured.isEmpty() ? NO_CAPTURED_BLOCK_ENTITIES : captured.toArray(CapturedBlockEntity[]::new);
+    }
+
+    public static void beginSection(Mapper mapper, SectionStorage storage, CapturedBlockEntity[] blockEntities,
                                     LevelChunkSection section, int sectionX, int sectionY, int sectionZ) {
         if (!LOADED) return;
         SectionMappings mappings = SECTION_MAPPINGS.get();
         mappings.reset();
         if (mapper == null || section == null || !section.maybeHas(FRAMED_STATE_PREDICATE)) return;
 
-        if (chunk == null || chunk.getBlockEntities().isEmpty()) {
+        if (blockEntities == null || blockEntities.length == 0) {
             int restored = DisguiseStore.load(storage, DISGUISE_TABLE, sectionX, sectionY, sectionZ,
                     mappings::put);
             mappings.active = restored != 0;
@@ -87,31 +126,21 @@ public final class FramedBlocksCompat {
         int minY = sectionY << 4;
         int maxY = minY + 15;
         try {
-            for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
-                if (!blockEntity.getClass().getName().startsWith(PACKAGE_PREFIX)) continue;
-                BlockPos pos = blockEntity.getBlockPos();
-                if (pos.getY() < minY || pos.getY() > maxY) continue;
+            for (CapturedBlockEntity blockEntity : blockEntities) {
+                if (blockEntity.y() < minY || blockEntity.y() > maxY) continue;
 
                 try {
-                    BlockState state = section.getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
+                    BlockState state = section.getBlockState(blockEntity.x() & 15, blockEntity.y() & 15, blockEntity.z() & 15);
                     if (!isFramedState(state)) continue;
-                    var level = blockEntity.getLevel();
-                    if (level == null) continue;
-
-                    CompoundTag updateTag = blockEntity.getUpdateTag(level.registryAccess()).copy();
-                    // Position and type are supplied by the variant's BlockState when reconstructed.
-                    // Keeping them in the key would create one model variant per world coordinate.
-                    updateTag.remove("x");
-                    updateTag.remove("y");
-                    updateTag.remove("z");
-                    updateTag.remove("id");
+                    CompoundTag updateTag = blockEntity.updateTag().copy();
                     CompoundTag descriptor = new CompoundTag();
                     descriptor.put("block_entity", updateTag);
                     String key = digest(updateTag.toString());
 
                     int mappedId = mapper.getIdForBlockStateVariant(state, VARIANT_TYPE, key, descriptor);
                     descriptorsFor(mapper).putIfAbsent(mappedId, descriptor.copy());
-                    mappings.put((pos.getX() & 15) | ((pos.getZ() & 15) << 4) | ((pos.getY() & 15) << 8), mappedId);
+                    mappings.put((blockEntity.x() & 15) | ((blockEntity.z() & 15) << 4)
+                            | ((blockEntity.y() & 15) << 8), mappedId);
                 } catch (Throwable ignored) {
                 }
             }

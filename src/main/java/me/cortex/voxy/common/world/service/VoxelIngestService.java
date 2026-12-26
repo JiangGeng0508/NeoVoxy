@@ -33,7 +33,8 @@ public class VoxelIngestService {
     record IngestSection(
             int cx, int cy, int cz,
             WorldEngine world,
-            LevelChunk chunk,
+            me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.CapturedBlockEntity[] copycatBlockEntities,
+            me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.CapturedBlockEntity[] framedBlockEntities,
             BlockEntity[] domumBlockEntities,
             LevelChunkSection section,
             DataLayer blockLight,
@@ -111,8 +112,10 @@ public class VoxelIngestService {
             DomumOrnamentumCompat.beginSection(
                     task.world.getMapper(), task.world.storage, task.domumBlockEntities,
                     task.section, task.cx, task.cy, task.cz);
-            me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.beginSection(task.world.getMapper(), task.world.storage, task.chunk, task.section, task.cx, task.cy, task.cz);
-            me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.beginSection(task.world.getMapper(), task.world.storage, task.chunk, task.section, task.cx, task.cy, task.cz);
+            me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.beginSection(task.world.getMapper(), task.world.storage,
+                    task.copycatBlockEntities, task.section, task.cx, task.cy, task.cz);
+            me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.beginSection(task.world.getMapper(), task.world.storage,
+                    task.framedBlockEntities, task.section, task.cx, task.cy, task.cz);
             me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.beginSection(
                     task.world.storage, task.littleTiles, task.section, task.cx, task.cy, task.cz);
             //Read off the section rather than the chunk's block entities: sections streamed by VSS arrive
@@ -261,6 +264,8 @@ public class VoxelIngestService {
 
         // Group once per attempt on the caller thread. Never hold adapter data across ticks.
         var domumBlockEntities = DomumOrnamentumCompat.captureBlockEntitiesBySection(chunk);
+        var copycatBlockEntities = me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.captureBlockEntities(chunk);
+        var framedBlockEntities = me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.captureBlockEntities(chunk);
         var littleTiles = me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.capture(chunk);
         var blp = lightingProvider.getLayerListener(LightLayer.BLOCK);
         var slp = lightingProvider.getLayerListener(LightLayer.SKY);
@@ -287,8 +292,10 @@ public class VoxelIngestService {
             var entities = domumBlockEntities.forSection(y);
             var tiles = littleTiles == null ? null : littleTiles.section(y);
             var result = replayable
-                    ? submitLoaded(batch -> enqueueSnapshot(engine, chunk, section, x, y, z, bl, sky, entities, tiles, batch))
-                    : enqueueSnapshot(engine, chunk, section, x, y, z, bl, sky, entities, tiles, null);
+                    ? submitLoaded(batch -> enqueueSnapshot(engine, section, x, y, z, bl, sky,
+                    copycatBlockEntities, framedBlockEntities, entities, tiles, batch))
+                    : enqueueSnapshot(engine, section, x, y, z, bl, sky,
+                    copycatBlockEntities, framedBlockEntities, entities, tiles, null);
             if (result == IngestAdmission.RETRY) return new ColumnResult(false, index);
             if (result != IngestAdmission.ACCEPTED) return ColumnResult.NO_LIT_COLUMN;
         }
@@ -409,8 +416,11 @@ public class VoxelIngestService {
             engine.acquireRef();
             capturing = true;
             var domumBlockEntities = DomumOrnamentumCompat.captureBlockEntities(chunk, section);
+            var copycatBlockEntities = me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.captureBlockEntities(chunk);
+            var framedBlockEntities = me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.captureBlockEntities(chunk);
             var littleTiles = me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.capture(chunk);
-            return this.enqueueSnapshot(engine, chunk, section, x, y, z, bl, sl, domumBlockEntities,
+            return this.enqueueSnapshot(engine, section, x, y, z, bl, sl,
+                    copycatBlockEntities, framedBlockEntities, domumBlockEntities,
                     littleTiles == null ? null : littleTiles.section(y), batch);
         } catch (Exception e) {
             Logger.error("Could not capture/enqueue ingest section", e);
@@ -420,16 +430,19 @@ public class VoxelIngestService {
         }
     }
 
-    private IngestAdmission enqueueSnapshot(WorldEngine engine, LevelChunk chunk, LevelChunkSection section,
-                                    int x, int y, int z, DataLayer bl, DataLayer sl, BlockEntity[] domum,
+    private IngestAdmission enqueueSnapshot(WorldEngine engine, LevelChunkSection section,
+                                    int x, int y, int z, DataLayer bl, DataLayer sl,
+                                    me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.CapturedBlockEntity[] copycat,
+                                    me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.CapturedBlockEntity[] framed,
+                                    BlockEntity[] domum,
                                     me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.SectionSnapshot littleTiles,
                                     IngestBatch batch) {
         engine.acquireRef();
         boolean accepted = false;
         try {
             var snapshot = IngestSnapshot.capture(section, bl, sl);
-            // Plain terrain only needs the private palettes/lights. Keep a live chunk solely when
-            // an existing compatibility adapter still needs its block entities during conversion.
+            // Plain terrain only needs the private palettes/lights. Compatibility adapters receive
+            // immutable caller-thread snapshots instead of a live LevelChunk.
             int compatibility = 0;
             if (snapshot.section().maybeHas(me.cortex.voxy.commonImpl.compat.CreateCopycatCompat::isCopycatState)
                     || snapshot.section().maybeHas(me.cortex.voxy.commonImpl.compat.FramedBlocksCompat::isFramedState)) compatibility |= 1;
@@ -438,7 +451,6 @@ public class VoxelIngestService {
                     && snapshot.section().maybeHas(me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat::isLittleTilesState)) compatibility |= 4;
             // Preserve the adapters' existing cleanup path even if the palette only remembers a
             // removed holder. This is separate from permission to inherit a missing old source.
-            boolean needsAdapterChunk = (compatibility & 1) != 0;
             if (compatibility != 0) compatibility = IngestSnapshot.activeCompatibilityMask(snapshot.section(), state -> {
                 int kind = 0;
                 if (me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.isCopycatState(state)
@@ -448,11 +460,15 @@ public class VoxelIngestService {
                         && me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.isLittleTilesState(state)) kind |= 4;
                 return kind;
             });
-            var retainedChunk = needsAdapterChunk ? chunk : null;
-            var task = new IngestSection(x, y, z, engine, retainedChunk, domum, snapshot.section(),
+            var retainedCopycat = (compatibility & 1) != 0 ? copycat : null;
+            var retainedFramed = (compatibility & 1) != 0 ? framed : null;
+            var task = new IngestSection(x, y, z, engine,
+                    retainedCopycat, retainedFramed,
+                    domum, snapshot.section(),
                     snapshot.blockLight(), snapshot.skyLight(), littleTiles, batch, compatibility);
             var result = this.ingestQueue.offer(new IngestTaskQueue.Task<>(new IngestTaskQueue.Key(engine, x, y, z),
-                    task, snapshot.arrayBytes(), IngestSnapshot.compatibilityEstimate(domum.length, littleTiles)), batch != null);
+                    task, snapshot.arrayBytes(), IngestSnapshot.compatibilityEstimate(domum.length, littleTiles,
+                            retainedCopycat, retainedFramed)), batch != null);
             accepted = result.accepted();
             if (result.replaced() != null) finish(result.replaced().value(), false);
             // Refusal transfers neither world ownership nor batch completion responsibility.
@@ -468,14 +484,15 @@ public class VoxelIngestService {
         // A chunkless update normally restores compatibility data persisted by earlier ingestion.
         // If that earlier task is still pending, carry its missing side data instead of losing it
         // during coalescing. New explicit data wins, and removed holder states never inherit it.
-        var chunk = value.chunk == null && (value.compatibilityMask & 1) != 0 ? old.chunk : value.chunk;
         var domum = value.domumBlockEntities.length == 0 && (value.compatibilityMask & 2) != 0
                 ? old.domumBlockEntities : value.domumBlockEntities;
         var littleTiles = value.littleTiles == null && (value.compatibilityMask & 4) != 0 ? old.littleTiles : value.littleTiles;
-        var merged = new IngestSection(value.cx, value.cy, value.cz, value.world, chunk, domum, value.section,
+        var merged = new IngestSection(value.cx, value.cy, value.cz, value.world, value.copycatBlockEntities,
+                value.framedBlockEntities, domum, value.section,
                 value.blockLight, value.skyLight, littleTiles, value.batch, value.compatibilityMask);
         return new IngestTaskQueue.Task<>(next.key(), merged, next.arrayBytes(),
-                IngestSnapshot.compatibilityEstimate(domum.length, littleTiles));
+                IngestSnapshot.compatibilityEstimate(domum.length, littleTiles,
+                        value.copycatBlockEntities, value.framedBlockEntities));
     }
 
     public static boolean rawIngest(WorldIdentifier id, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl) {

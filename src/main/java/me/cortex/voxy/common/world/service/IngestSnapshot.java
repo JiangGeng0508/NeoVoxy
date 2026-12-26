@@ -36,10 +36,20 @@ record IngestSnapshot(LevelChunkSection section, DataLayer blockLight, DataLayer
 
     static long compatibilityEstimate(int blockEntityReferences, LittleTilesCompat.SectionSnapshot littleTiles) {
         // Logical estimate, not measured JVM object size: 8 B/reference, 32 B/cell, 24 B/material.
-        // The live chunk/entity graphs and palette implementation objects are deliberately excluded.
+        return compatibilityEstimate(blockEntityReferences, littleTiles, null, null);
+    }
+
+    static long compatibilityEstimate(int blockEntityReferences, LittleTilesCompat.SectionSnapshot littleTiles,
+                                      me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.CapturedBlockEntity[] copycats,
+                                      me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.CapturedBlockEntity[] framed) {
+        // Logical estimate, not measured JVM object size. Live LevelChunk graphs are deliberately
+        // excluded because queued adapter inputs are immutable snapshots now.
+        long adapterBytes = 0;
+        if (copycats != null) for (var entity : copycats) adapterBytes += entity.estimatedBytes();
+        if (framed != null) for (var entity : framed) adapterBytes += entity.estimatedBytes();
         return blockEntityReferences * 8L + (littleTiles == null ? 0
                 : littleTiles.holders().length * Long.BYTES + littleTiles.cells().size() * 40L
-                    + littleTiles.materials().size() * 32L);
+                    + littleTiles.materials().size() * 32L) + adapterBytes;
     }
 
     static int activeCompatibilityMask(LevelChunkSection section, ToIntFunction<BlockState> classify) {

@@ -24,6 +24,8 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Copycats/Create 兼容层：把伪装材料映射为稳定的 Voxy 变体 ID。 */
 public final class CreateCopycatCompat {
@@ -53,6 +55,19 @@ public final class CreateCopycatCompat {
     }
 
     private record MaterialKey(CompoundTag data, String key) {}
+
+    /** Immutable adapter input captured before a LevelChunk can be unloaded. */
+    public record CapturedBlockEntity(int x, int y, int z, Map<String, BlockState> materials) {
+        public CapturedBlockEntity {
+            materials = materials == null ? null : Map.copyOf(materials);
+        }
+
+        public long estimatedBytes() {
+            return 64L + (materials == null ? 0 : materials.size() * 48L);
+        }
+    }
+
+    private static final CapturedBlockEntity[] NO_CAPTURED_BLOCK_ENTITIES = new CapturedBlockEntity[0];
 
     private static final Predicate<BlockState> COPYCAT_STATE_PREDICATE = CreateCopycatCompat::isCopycatState;
     private static final ClassValue<Boolean> COPYCATS_PLUS_MODELS = new ClassValue<>() {
@@ -146,15 +161,35 @@ public final class CreateCopycatCompat {
         return LOADED && model != null && COPYCATS_PLUS_MODELS.get(model.getClass());
     }
 
+    /** Capture only the material data needed by queued conversion jobs. */
+    public static CapturedBlockEntity[] captureBlockEntities(LevelChunk chunk) {
+        if (!LOADED || chunk == null || chunk.getBlockEntities().isEmpty()) {
+            return NO_CAPTURED_BLOCK_ENTITIES;
+        }
+        List<CapturedBlockEntity> captured = new ArrayList<>();
+        for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
+            if (!CopycatCommon.isCopycatClass(blockEntity)) continue;
+            MaterialSet materials = null;
+            try {
+                materials = extractMaterials(blockEntity);
+            } catch (Throwable ignored) {
+            }
+            captured.add(new CapturedBlockEntity(blockEntity.getBlockPos().getX(), blockEntity.getBlockPos().getY(),
+                    blockEntity.getBlockPos().getZ(), materials == null ? null : materials.parts()));
+        }
+        return captured.isEmpty() ? NO_CAPTURED_BLOCK_ENTITIES : captured.toArray(CapturedBlockEntity[]::new);
+    }
+
     /** 在区段进入摄取流程时读取方块实体材料并写入持久化伪装表。 */
-    public static void beginSection(Mapper mapper, SectionStorage storage, LevelChunk chunk, LevelChunkSection section, int sectionX, int sectionY, int sectionZ) {
+    public static void beginSection(Mapper mapper, SectionStorage storage, CapturedBlockEntity[] blockEntities,
+                                    LevelChunkSection section, int sectionX, int sectionY, int sectionZ) {
         if (!LOADED) {
             return;
         }
         SectionMappings mappings = SECTION_MAPPINGS.get();
         mappings.reset();
         if (mapper == null || section == null) return;
-        if (chunk == null || chunk.getBlockEntities().isEmpty()) {
+        if (blockEntities == null || blockEntities.length == 0) {
             if (section.maybeHas(COPYCAT_STATE_PREDICATE)) {
                 int restored = DisguiseStore.load(storage, DISGUISE_TABLE, sectionX, sectionY, sectionZ,
                         mappings::put);
@@ -168,25 +203,23 @@ public final class CreateCopycatCompat {
         int maxY = minY + 15;
 
         try {
-            for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
-                if (!CopycatCommon.isCopycatClass(blockEntity)) {
-                    continue;
-                }
-                BlockPos pos = blockEntity.getBlockPos();
-                if (pos.getY() < minY || pos.getY() > maxY) {
-                    continue;
-                }
+            for (CapturedBlockEntity blockEntity : blockEntities) {
+                int blockX = blockEntity.x();
+                int blockY = blockEntity.y();
+                int blockZ = blockEntity.z();
+                if (blockY < minY || blockY > maxY) continue;
 
                 try {
-                    int lx = pos.getX() & 15;
-                    int ly = pos.getY() & 15;
-                    int lz = pos.getZ() & 15;
+                    int lx = blockX & 15;
+                    int ly = blockY & 15;
+                    int lz = blockZ & 15;
                     BlockState state = section.getBlockState(lx, ly, lz);
                     if (state == null || state.isAir()) {
                         continue;
                     }
 
-                    MaterialSet materials = extractMaterials(blockEntity);
+                    MaterialSet materials = blockEntity.materials() == null
+                            ? null : new MaterialSet(blockEntity.materials());
                     if (materials == null) {
                         materials = baseMaterialsFor(state);
                     }

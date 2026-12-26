@@ -17,6 +17,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -65,6 +66,11 @@ class VoxelIngestServiceTest {
     }
     static LevelChunkSection stone() { return IngestSnapshotTest.section(Blocks.STONE.defaultBlockState()); }
     static DataLayer light() { var light = new DataLayer(); light.set(0, 0, 0, 7); return light; }
+
+    @Test void queuedPayloadDoesNotRetainLevelChunkDirectly() {
+        assertTrue(Arrays.stream(VoxelIngestService.IngestSection.class.getRecordComponents())
+                .noneMatch(component -> component.getType().getName().equals("net.minecraft.world.level.chunk.LevelChunk")));
+    }
 
     @Test void repeatedUpdatesKeepLatestSnapshotReleaseOldRefsAndWriteFinalVoxels() throws Exception {
         try (var f = new Fixture()) {
@@ -326,12 +332,12 @@ class VoxelIngestServiceTest {
         var material = new me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.Material(Blocks.STONE.defaultBlockState(), -1);
         var tiles = new me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.SectionSnapshot(0, 0, 0,
                 List.of(material), List.of(new me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.Cell(0, 0, 15)), holders);
-        var oldData = new VoxelIngestService.IngestSection(0, 0, 0, null, null,
+        var oldData = new VoxelIngestService.IngestSection(0, 0, 0, null, null, null,
                 new net.minecraft.world.level.block.entity.BlockEntity[1], stone(), null, null, tiles, null, 6);
         var old = new IngestTaskQueue.Task<>(key, oldData, 0, IngestSnapshot.compatibilityEstimate(1, tiles));
         var latestSection = IngestSnapshotTest.section(Blocks.GOLD_BLOCK.defaultBlockState());
         var results = new ArrayList<Boolean>(); var latestBatch = batch(results);
-        var latestData = new VoxelIngestService.IngestSection(0, 0, 0, null, null,
+        var latestData = new VoxelIngestService.IngestSection(0, 0, 0, null, null, null,
                 new net.minecraft.world.level.block.entity.BlockEntity[0], latestSection, light(), null, null, latestBatch, 6);
         var latest = new IngestTaskQueue.Task<>(key, latestData, 2048, 0);
         var merged = VoxelIngestService.mergePending(old, latest);
@@ -340,10 +346,10 @@ class VoxelIngestServiceTest {
         assertEquals(2048, merged.arrayBytes()); assertEquals(old.compatibilityBytes(), merged.compatibilityBytes());
 
         var empty = new me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.SectionSnapshot(0, 0, 0, List.of(), List.of(), new long[64]);
-        var emptyData = new VoxelIngestService.IngestSection(0, 0, 0, null, null,
+        var emptyData = new VoxelIngestService.IngestSection(0, 0, 0, null, null, null,
                 new net.minecraft.world.level.block.entity.BlockEntity[0], latestSection, null, null, empty, null, 4);
         assertSame(empty, VoxelIngestService.mergePending(old, new IngestTaskQueue.Task<>(key, emptyData, 0, 512)).value().littleTiles());
-        var removedData = new VoxelIngestService.IngestSection(0, 0, 0, null, null,
+        var removedData = new VoxelIngestService.IngestSection(0, 0, 0, null, null, null,
                 new net.minecraft.world.level.block.entity.BlockEntity[0], stone(), null, null, null, null, 0);
         var removed = VoxelIngestService.mergePending(old, new IngestTaskQueue.Task<>(key, removedData, 0, 0));
         assertNull(removed.value().littleTiles()); assertEquals(0, removed.value().domumBlockEntities().length);
