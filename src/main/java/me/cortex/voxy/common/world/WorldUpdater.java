@@ -17,73 +17,71 @@ public class WorldUpdater {
         }
 
         if (!into.isLive) throw new IllegalStateException("World is not live");
-        boolean shouldCheckEmptiness = false;
-        WorldSection previousSection = null;
-        for (int lvl = 0; lvl <= MAX_LOD_LAYER; lvl++) {
-            var worldSection = into.acquire(lvl, section.x >> (lvl + 1), section.y >> (lvl + 1), section.z >> (lvl + 1));
-
-            int emptinessStateChange = 0;
-            // 把子层的存在状态传递给父层；previousSection 在此处仍由上一轮持有。
-            if (lvl != 0 && shouldCheckEmptiness) {
-                emptinessStateChange = worldSection.updateEmptyChildState(previousSection);
-                previousSection.release();
-                previousSection = null;
+        WorldSection current = null;
+        try {
+            for (int lvl = 0; lvl <= MAX_LOD_LAYER; lvl++) {
+                var child = current;
+                // Until acquire succeeds, the outer finally still owns the child.
+                current = into.acquire(lvl, section.x >> (lvl + 1), section.y >> (lvl + 1), section.z >> (lvl + 1));
+                try {
+                    updateLevel(into, section, current, child);
+                } finally {
+                    if (child != null) child.release();
+                }
             }
+        } finally {
+            if (current != null) current.release();
+        }
+    }
 
+    private static void updateLevel(WorldEngine into, VoxelizedSection section, WorldSection current, WorldSection child) {
+        var below = acquireBelowIfNeeded(into, section, current);
+        try {
             InsertResult update;
             boolean coverageChanged;
-            synchronized (worldSection) {
-                update = insertSectionLvlIntoWorld(into, section, worldSection);
-                coverageChanged = worldSection.markKnownOctant(section.x, section.y, section.z);
-            }
-            // Releasing a dirty section can drain the save queue. Do this after
-            // dropping voxel locks, so serialization cannot invert their order.
-            if (update.below() != null) {
-                try {
-                    if (update.belowChanged()) into.markDirty(update.below(), UPDATE_TYPE_BLOCK_BIT, 1 << 1);
-                } finally {
-                    update.below().release();
-                }
-            }
-            long status = update.status();
-            boolean didStateChange = (status&1)==1;
-            int nonAirCount = (int) ((status>>1)&0x1FFF);
-
-
-            if (lvl == 0) {
-                int nonAirCountDelta = section.lvl0NonAirCount-nonAirCount;
-                if (nonAirCountDelta != 0) {
-                    worldSection.addNonEmptyBlockCount(nonAirCountDelta);
-                    emptinessStateChange = worldSection.updateLvl0State() ? 2 : 0;
-                }
-            }
-
-            if (didStateChange || emptinessStateChange != 0 || coverageChanged) {
-                int neighbors = didStateChange ? neighborMask(section, lvl) : 0;
-                into.markDirty(worldSection, ((didStateChange || coverageChanged)?UPDATE_TYPE_BLOCK_BIT:0)|(emptinessStateChange!=0?UPDATE_TYPE_CHILD_EXISTENCE_BIT:0), neighbors);
-            }
-
-            if (didStateChange || emptinessStateChange == 2) {
-                if (emptinessStateChange == 2) {
-                    // 只有从空到非空（或反向）的变化才需要继续检查父层。
-                    shouldCheckEmptiness = true;
-                    previousSection = worldSection;
+            boolean childrenChanged;
+            synchronized (current) {
+                update = insertSectionLvlIntoWorld(below, section, current);
+                coverageChanged = current.markKnownOctant(section.x, section.y, section.z);
+                if (child == null) {
+                    int delta = section.lvl0NonAirCount - update.previousNonAirCount();
+                    if (delta != 0) current.addNonEmptyBlockCount(delta);
+                    childrenChanged = delta != 0 && current.updateLvl0State();
                 } else {
-                    shouldCheckEmptiness = false;
-                    previousSection = null;
-                    worldSection.release();
+                    // A failed parent load can leave an already-saved child unchanged on retry.
+                    childrenChanged = current.updateEmptyChildState(child) != 0;
                 }
-            } else {
-                // 父层仍需比较新聚合值，不能因为当前层无变化就提前退出。
-                shouldCheckEmptiness = false;
-                previousSection = null;
-                worldSection.release();
+            }
+
+            // Callbacks and final releases can trigger serialization. Keep both outside voxel locks.
+            try {
+                if (update.belowChanged()) into.markDirty(below, UPDATE_TYPE_BLOCK_BIT, 1 << 1);
+            } finally {
+                // A failing neighbor callback must not lose this section's changes.
+                int flags = (update.changed() || coverageChanged ? UPDATE_TYPE_BLOCK_BIT : 0)
+                        | (childrenChanged ? UPDATE_TYPE_CHILD_EXISTENCE_BIT : 0);
+                if (flags != 0) {
+                    into.markDirty(current, flags, update.changed() ? neighborMask(section, current.lvl) : 0);
+                }
+            }
+        } finally {
+            if (below != null) below.release();
+        }
+    }
+
+    // Only carriers on the bottom face can reach another section. Resolve that
+    // dependency before modifying any voxels, so a cold read can fail cleanly.
+    private static WorldSection acquireBelowIfNeeded(WorldEngine into, VoxelizedSection section, WorldSection current) {
+        int level = current.lvl;
+        if (level == 0 || (section.y & ((1 << (level + 1)) - 1)) != 0) return null;
+        int base = VoxelizedSection.getBaseIndexForLevel(level);
+        int size = 16 >> level;
+        for (int i = base; i < base + size * size; i++) {
+            if (Mapper.isSurfaceCarrier(section.section[i])) {
+                return into.acquire(level, current.x, current.y - 1, current.z);
             }
         }
-
-        if (previousSection != null) {
-            previousSection.release();
-        }
+        return null;
     }
 
     private static int neighborMask(VoxelizedSection section, int level) {
@@ -98,10 +96,10 @@ public class WorldUpdater {
         return neighbors;
     }
 
-    private record InsertResult(long status, WorldSection below, boolean belowChanged) {}
+    private record InsertResult(boolean changed, int previousNonAirCount, boolean belowChanged) {}
 
-    /** 更新单个 LOD 层；status 低位为变化标志，其余位保存非空气数量。below 交给调用方解锁后释放。 */
-    private static InsertResult insertSectionLvlIntoWorld(WorldEngine into, VoxelizedSection section, WorldSection worldSection) {
+    /** 更新单个 LOD 层。调用方持有当前区段锁，并负责在锁外释放借用的下方区段。 */
+    private static InsertResult insertSectionLvlIntoWorld(WorldSection belowWorldSection, VoxelizedSection section, WorldSection worldSection) {
         final long[] vdat = section.section;
         final int lvl = worldSection.lvl;
 
@@ -112,10 +110,7 @@ public class WorldUpdater {
 
         int nonAirCount = 0;
         boolean didStateChange = false;
-        WorldSection belowWorldSection = null;
         boolean belowDidStateChange = false;
-
-
 
         // 均匀块无需物化整段数组，避免无意义的写入和缓存抖动。
         {
@@ -134,12 +129,8 @@ public class WorldUpdater {
                     }
                 }
                 if (allSame) {
-                    long unchangedStatus = 0;//didStateChange = false
-                    if (lvl == 0 && !Mapper.isAir(uniform)) {
-                        unchangedStatus |= Integer.toUnsignedLong(4096) << 1;
-                    }
                     me.cortex.voxy.commonImpl.PerfStats.sectionUniformWriteSkipped.increment();
-                    return new InsertResult(unchangedStatus, null, false);
+                    return new InsertResult(false, lvl == 0 && !Mapper.isAir(uniform) ? 4096 : 0, false);
                 }
             }
         }
@@ -191,9 +182,6 @@ public class WorldUpdater {
                             secD[belowIndex] = below;
                             newId = Mapper.clearSurfaceCarrier(newId);
                         } else if (((cSecIdx >> 10) & 31) == 0) {
-                            if (belowWorldSection == null) {
-                                belowWorldSection = into.acquire(lvl, worldSection.x, worldSection.y - 1, worldSection.z);
-                            }
                             int belowIndex = (31 << 10) | (cSecIdx & 0x3FF);
                             // Nested section locks always descend in Y. Readers take
                             // one section at a time, including the map snapshot worker.
@@ -221,9 +209,6 @@ public class WorldUpdater {
             }
         }
 
-        long status = 0;
-        status |= didStateChange?1:0;
-        status |= Integer.toUnsignedLong(nonAirCount)<<1;//13 bits are required because the value can be 4096
-        return new InsertResult(status, belowWorldSection, belowDidStateChange);
+        return new InsertResult(didStateChange, nonAirCount, belowDidStateChange);
     }
 }

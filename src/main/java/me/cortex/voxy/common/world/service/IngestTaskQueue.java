@@ -24,7 +24,9 @@ final class IngestTaskQueue<T> {
             if (arrayBytes < 0 || compatibilityBytes < 0) throw new IllegalArgumentException("Negative payload size");
         }
     }
-    record Offered<T>(boolean accepted, Task<T> replaced) {}
+    record Offered<T>(IngestAdmission admission, Task<T> replaced) {
+        boolean accepted() { return admission == IngestAdmission.ACCEPTED; }
+    }
     private static final class Slot<T> {
         Task<T> pending, running;
     }
@@ -61,7 +63,8 @@ final class IngestTaskQueue<T> {
     synchronized boolean isOpen() { return !closed; }
 
     synchronized Offered<T> offer(Task<T> task, boolean replayable) {
-        if (closed) return new Offered<>(false, null);
+        if (closed) return new Offered<>(IngestAdmission.REJECTED, null);
+        long inputBytes = task.arrayBytes() + task.compatibilityBytes();
         var slot = slots.get(task.key());
         var previous = slot == null ? null : slot.pending;
         if (previous != null) task = merge.apply(previous, task);
@@ -71,7 +74,13 @@ final class IngestTaskQueue<T> {
         boolean full = nextBytes > byteTarget || nextTasks > taskTarget;
         // Ordinary event producers cannot replay unloaded chunks. Never discard their newest input
         // just to meet a target; only the explicit completion/retry API may reject for pressure.
-        if (full && replayable) { refused++; return new Offered<>(false, null); }
+        if (full && replayable) {
+            refused++;
+            // Report the decision made under the lock. The queue can drain before the caller
+            // sees it, and even a partially full queue may lack space for the next snapshot.
+            // Inherited data may disappear after the previous task runs, so use the input size.
+            return new Offered<>(inputBytes > byteTarget ? IngestAdmission.TOO_LARGE : IngestAdmission.RETRY, null);
+        }
         if (slot == null) { slot = new Slot<>(); slots.put(task.key(), slot); }
         if (previous != null) { account(previous, -1); coalesced++; }
         else queued++;
@@ -90,7 +99,7 @@ final class IngestTaskQueue<T> {
                 throw failure;
             }
         }
-        return new Offered<>(true, previous);
+        return new Offered<>(IngestAdmission.ACCEPTED, previous);
     }
 
     synchronized Task<T> take() {

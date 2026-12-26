@@ -140,16 +140,21 @@ public final class VoxyClientNetwork implements VoxyNetwork.ClientHandler {
         if (payload.version() != VoxyNetwork.PROTOCOL_VERSION) {
             Logger.warn("Voxy server uses incompatible protocol version: " + payload.version()); return;
         }
-        serverAuthoritative = true;
-        view.acknowledge(false);
+        enableServerAuthority(false);
         Logger.info("Voxy server sync enabled, local ingest suspended");
     }
 
     @Override public void handleHelloV2(VoxyNetwork.HelloV2S2C payload) {
         if (payload.version() != VoxyNetwork.VIEW_PROTOCOL_VERSION) return;
-        serverAuthoritative = true;
-        view.acknowledge(true);
+        enableServerAuthority(true);
         Logger.info("Voxy V2 server sync enabled with client LoD view distance");
+    }
+
+    private static void enableServerAuthority(boolean v2) {
+        serverAuthoritative = true;
+        // A disconnect can reset authority before the next tick or level unload.
+        if (VoxyCommon.getInstance() instanceof VoxyClientInstance client) client.sectionIngest.clear();
+        view.acknowledge(v2);
     }
 
     private static void acceptMapping(Object payload) {

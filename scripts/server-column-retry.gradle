@@ -1,0 +1,30 @@
+// Opt-in dedicated-server pressure test. Never load a user's source world directly.
+allprojects {
+    afterEvaluate {
+        sourceSets.main.java.srcDir 'scripts/server-column-retry/src'
+        def source = file(project.findProperty('benchmarkWorld') ?: '.agents/work/verification/server/smoke-world').canonicalFile
+        def profile = layout.buildDirectory.dir('reports/server-column-retry/game-' + UUID.randomUUID()).get().asFile
+        runs.named('server') {
+            workingDirectory profile
+            systemProperty 'forge.logging.console.level', 'info'
+            systemProperty 'voxy.serverIngest', 'false'
+        }
+        tasks.withType(JavaExec).configureEach {
+            if (name != 'runServer') return
+            doFirst {
+                if (!new File(source, 'level.dat').isFile() || profile.canonicalFile.toPath().startsWith(source.toPath())) {
+                    throw new GradleException('Pass -PbenchmarkWorld=<existing world outside the probe profile>')
+                }
+                println "Server column retry fixture: $profile"
+                copy { from source; into new File(profile, 'world'); exclude 'voxy/**', 'session.lock' }
+                new File(profile, 'server.properties').text = 'server-ip=127.0.0.1\nserver-port=0\nview-distance=2\n' +
+                        'simulation-distance=2\nmax-tick-time=120000\nlevel-name=world\n'
+            }
+            doLast {
+                if (!new File(profile, 'server-column-retry.pass').isFile()) {
+                    throw new GradleException("No server column retry pass marker in $profile")
+                }
+            }
+        }
+    }
+}

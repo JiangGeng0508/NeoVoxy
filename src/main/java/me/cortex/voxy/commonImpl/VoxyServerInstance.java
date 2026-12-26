@@ -15,6 +15,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.storage.LevelResource;
 
 import java.nio.file.Path;
@@ -29,7 +30,10 @@ import java.util.concurrent.CancellationException;
  * hello packet and are therefore never sent anything.
  */
 public class VoxyServerInstance extends VoxyInstance {
+    private static final int COLUMNS_PER_TICK = 8;
     private final MinecraftServer server;
+    private final ColumnRetryQueue<ServerLevel, LevelChunk> columns =
+            new ColumnRetryQueue<>(this::currentChunk, this::captureColumn);
     private final Path basePath;
     private final Config config;
 
@@ -64,6 +68,54 @@ public class VoxyServerInstance extends VoxyInstance {
     @Override
     public boolean isIngestEnabled(WorldIdentifier worldId) {
         return this.isEnabled();
+    }
+
+    private LevelChunk currentChunk(ServerLevel level, int x, int z) {
+        try {
+            return level.getChunkSource().getChunkNow(x, z);
+        } catch (Exception e) {
+            Logger.error("Voxy failed looking up server column " + x + ", " + z, e);
+            return null;
+        }
+    }
+
+    void markColumn(ServerLevel level, int x, int z) {
+        if (!this.server.isSameThread() || !this.isEnabled()) return;
+        var chunk = this.currentChunk(level, x, z);
+        // Only registered levels and their own current chunks have the expected unload path.
+        if (this.server.getLevel(level.dimension()) != level || (chunk != null && chunk.getLevel() != level)) {
+            if (chunk != null) this.captureColumn(chunk, 0, false);
+            return;
+        }
+        this.columns.mark(level, x, z, chunk);
+    }
+
+    private int captureColumn(LevelChunk chunk, int first, boolean replayable) {
+        try {
+            var id = WorldIdentifier.of(chunk.getLevel());
+            if (id == null || !this.isIngestEnabled(id)) return -1;
+            var engine = this.getOrCreate(id);
+            if (engine == null) return -1;
+            return this.ingestService.enqueueColumn(engine, chunk, first, replayable).retryFrom();
+        } catch (Exception e) {
+            Logger.error("Voxy failed ingesting server column " + chunk.getPos(), e);
+            return -1;
+        }
+    }
+
+    void unloadColumn(ServerLevel level, LevelChunk chunk) {
+        if (this.server.isSameThread()) this.columns.unload(level, chunk.getPos().x, chunk.getPos().z, chunk);
+    }
+
+    void unloadLevel(ServerLevel level) {
+        if (this.server.isSameThread()) this.columns.flushLevel(level);
+    }
+
+    int pendingColumns() { return this.columns.size(); }
+
+    void tickColumns() {
+        if (!this.isEnabled()) this.columns.clear();
+        else if (this.columns.size() != 0 && !this.ingestService.isBackpressured()) this.columns.tick(COLUMNS_PER_TICK);
     }
 
     @Override
@@ -211,6 +263,7 @@ public class VoxyServerInstance extends VoxyInstance {
 
     public void tick() {
         if (!this.isRunning() || this.networkClosed) return;
+        this.tickColumns();
         for (UUID id : this.voxyClients) {
             var player = this.server.getPlayerList().getPlayer(id);
             if (player == null) {
@@ -264,6 +317,8 @@ public class VoxyServerInstance extends VoxyInstance {
     @Override
     public void shutdown() {
         this.networkClosed = true;
+        // The global instance is already detached. Use this instance before draining its services.
+        this.columns.close();
         this.scheduler.close();
         this.voxyClients.clear();
         if (this.recovery != null) {

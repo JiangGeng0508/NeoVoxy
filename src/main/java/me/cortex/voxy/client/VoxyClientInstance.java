@@ -29,6 +29,7 @@ public class VoxyClientInstance extends VoxyInstance {
     private final Path basePath;
     /** True when replay playback supplies its own LOD storage, so ingest must stay off. */
     private final boolean noIngestOverride;
+    final ClientSectionIngest sectionIngest = new ClientSectionIngest(this);
 
     public VoxyClientInstance() {
         super();
@@ -115,7 +116,16 @@ public class VoxyClientInstance extends VoxyInstance {
     }
 
     @Override
+    public void addDebug(java.util.List<String> debug) {
+        super.addDebug(debug);
+        debug.add("Ingest deferred client sections: " + this.sectionIngest.pendingCount());
+        debug.add("Ingest deferred client columns: " + this.sectionIngest.pendingColumns());
+    }
+
+    @Override
     public void shutdown() {
+        // The global instance has already been detached. Use this instance before its drain.
+        this.sectionIngest.flush();
         me.cortex.voxy.client.compat.create.CreateMeshService.stop(this);
         VoxyClientNetwork.stopIngestion(this);
         me.cortex.voxy.client.compat.pingwheel.PingWheelCompat.stop();

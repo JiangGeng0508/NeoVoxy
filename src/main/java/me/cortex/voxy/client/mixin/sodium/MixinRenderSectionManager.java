@@ -1,11 +1,11 @@
 package me.cortex.voxy.client.mixin.sodium;
 
+import me.cortex.voxy.client.ClientSectionIngest;
 import me.cortex.voxy.client.ICheekyClientChunkCache;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.VoxyClientNetwork;
 import me.cortex.voxy.client.core.IGetVoxyRenderSystem;
 import me.cortex.voxy.client.core.VoxyRenderSystem;
-import me.cortex.voxy.common.world.service.VoxelIngestService;
 import net.caffeinemc.mods.sodium.client.gl.device.CommandList;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSection;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSectionManager;
@@ -19,8 +19,6 @@ import net.minecraft.client.Camera;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.LightLayer;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -48,7 +46,6 @@ public class MixinRenderSectionManager {
                 system.getActiveChunkBoundRenderer().reset();
             }
         }
-        this.bottomSectionY = this.level.getMinBuildHeight()>>4;
     }
 
     @Inject(method = "onChunkRemoved", at = @At("HEAD"))
@@ -58,7 +55,7 @@ public class MixinRenderSectionManager {
             if (cccm != null) {
                 var chunk = cccm.voxy$cheekyGetChunk(x, z);
                 if (chunk != null) {
-                    VoxelIngestService.tryAutoIngestChunk(chunk);
+                    ClientSectionIngest.submitFinalColumn(chunk);
                 }
             }
         }
@@ -68,20 +65,13 @@ public class MixinRenderSectionManager {
     @Inject(method = "onChunkAdded", at = @At("HEAD"))
     private void voxy$ingestOnAdd(int x, int z, CallbackInfo ci) {
         if (this.level.levelRenderer != null && VoxyConfig.CONFIG.ingestEnabled && !VoxyClientNetwork.isServerAuthoritative()) {
-            var cccm = this.level.getChunkSource();
-            if (cccm != null) {
-                var chunk = cccm.getChunk(x, z, ChunkStatus.FULL, false);
-                if (chunk != null) {
-                    VoxelIngestService.tryAutoIngestChunk(chunk);
-                }
-            }
+            ClientSectionIngest.submitColumn(this.level, x, z);
         }
     }
 
 
     @Unique private long cachedChunkPos = -1;
     @Unique private int cachedChunkStatus;
-    @Unique private int bottomSectionY;
 
     @Redirect(method = "updateSectionInfo", at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSection;setInfo(Lnet/caffeinemc/mods/sodium/client/render/chunk/data/BuiltSectionInfo;)Z"))
     private boolean voxy$updateOnUpload(RenderSection instance, BuiltSectionInfo info) {
@@ -112,21 +102,7 @@ public class MixinRenderSectionManager {
                 this.cachedChunkStatus = tracker.getOrDefault(key, 0);
             }
             if (this.cachedChunkStatus == 3) {//If this chunk still has surrounding chunks
-                var cccm = this.level.getChunkSource();
-                //Dont thinks need to use cheekyGetChunk here as thats handled by the inject into head of onChunkRemoved
-                // but only ingest if the chunkstatus is full and exists
-                var chunk = cccm.getChunk(x, z, ChunkStatus.FULL, false);
-                if (chunk != null) {
-                    var section = chunk.getSection(y - this.bottomSectionY);
-                    var lp = this.level.getLightEngine();
-
-                    var csp = SectionPos.of(x, y, z);
-                    var blp = lp.getLayerListener(LightLayer.BLOCK).getDataLayerData(csp);
-                    var slp = lp.getLayerListener(LightLayer.SKY).getDataLayerData(csp);
-
-                    //Note: we dont do this check and just blindly ingest, it shouldbe ok :tm:
-                        VoxelIngestService.rawIngest(system.getEngine(), chunk, section, x, y, z, blp, slp);
-                }
+                ClientSectionIngest.submit(this.level, SectionPos.of(x, y, z));
             }
         }
 

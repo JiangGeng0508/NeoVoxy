@@ -23,6 +23,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** 将 Minecraft 区段快照排队转换为 Voxy 的体素区段。 */
 public class VoxelIngestService {
@@ -213,49 +214,62 @@ public class VoxelIngestService {
     // ---- 区段入队 ------------------------------------------------------
 
     public boolean enqueueIngest(WorldEngine engine, LevelChunk chunk) {
+        return this.enqueueColumn(engine, chunk, 0, false).litAndQueued();
+    }
+
+    /**
+     * An unlit all-air column still clears old voxels but returns false to legacy callers.
+     * Only a capacity refusal produces a non-negative retry index into getSections(). */
+    public record ColumnResult(boolean litAndQueued, int retryFrom) {
+        private static final ColumnResult DONE = new ColumnResult(true, -1);
+        private static final ColumnResult NO_LIT_COLUMN = new ColumnResult(false, -1);
+    }
+
+    public ColumnResult enqueueColumn(WorldEngine engine, LevelChunk chunk, int first, boolean replayable) {
         if (!this.ingestQueue.isOpen()) {
-            return false;
+            return ColumnResult.NO_LIT_COLUMN;
         }
         if (!engine.isLive()) {
             throw new IllegalStateException("Tried inserting chunk into WorldEngine that was not alive");
         }
         engine.acquireRef();
-        try { return this.enqueueChunkSnapshot(engine, chunk); }
+        try { return this.enqueueChunkSnapshot(engine, chunk, first, replayable); }
         finally { engine.releaseRef(); }
     }
 
-    private boolean enqueueChunkSnapshot(WorldEngine engine, LevelChunk chunk) {
-        // Snapshot and group once on the caller thread. Each section job receives only its Domum
-        // entities, avoiding repeated traversal of the live block-entity map on ingest workers.
-        var domumBlockEntities = DomumOrnamentumCompat.captureBlockEntitiesBySection(chunk);
-        var littleTiles = me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.capture(chunk);
-
+    private ColumnResult enqueueChunkSnapshot(WorldEngine engine, LevelChunk chunk, int first, boolean replayable) {
+        // Check the entire column, even when the only stored light is in an accepted prefix.
         var lightingProvider = chunk.getLevel().getLightEngine();
+        var sections = chunk.getSections();
+        int x = chunk.getPos().x, z = chunk.getPos().z;
         boolean gotLighting = false;
-
-        int i = chunk.getMinSection() - 1;
         boolean allEmpty = true;
-        for (var section : chunk.getSections()) {
-            i++;
-            if (section == null || !shouldIngestSection(section, chunk.getPos().x, i, chunk.getPos().z)) continue;
-            allEmpty&=section.hasOnlyAir();
-            var pos = SectionPos.of(chunk.getPos(), i);
-            if (lightingProvider.getDebugSectionType(LightLayer.SKY, pos) != LayerLightSectionStorage.SectionType.LIGHT_AND_DATA && lightingProvider.getDebugSectionType(LightLayer.BLOCK, pos) != LayerLightSectionStorage.SectionType.LIGHT_AND_DATA)
-                continue;
-            gotLighting = true;
+        for (int index = 0; index < sections.length; index++) {
+            var section = sections[index];
+            int y = chunk.getMinSection() + index;
+            if (section == null || !shouldIngestSection(section, x, y, z)) continue;
+            allEmpty &= section.hasOnlyAir();
+            var pos = SectionPos.of(chunk.getPos(), y);
+            if (lightingProvider.getDebugSectionType(LightLayer.SKY, pos) == LayerLightSectionStorage.SectionType.LIGHT_AND_DATA
+                    || lightingProvider.getDebugSectionType(LightLayer.BLOCK, pos) == LayerLightSectionStorage.SectionType.LIGHT_AND_DATA) {
+                gotLighting = true;
+                break;
+            }
         }
 
-        if (!gotLighting && !allEmpty) return false;
+        if (!gotLighting && !allEmpty) return ColumnResult.NO_LIT_COLUMN;
 
+        // Group once per attempt on the caller thread. Never hold adapter data across ticks.
+        var domumBlockEntities = DomumOrnamentumCompat.captureBlockEntitiesBySection(chunk);
+        var littleTiles = me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.capture(chunk);
         var blp = lightingProvider.getLayerListener(LightLayer.BLOCK);
         var slp = lightingProvider.getLayerListener(LightLayer.SKY);
 
-
-        i = chunk.getMinSection() - 1;
-        for (var section : chunk.getSections()) {
-            i++;
-            if (section == null || !shouldIngestSection(section, chunk.getPos().x, i, chunk.getPos().z)) continue;
-            var pos = SectionPos.of(chunk.getPos(), i);
+        for (int index = first; index < sections.length; index++) {
+            var section = sections[index];
+            int y = chunk.getMinSection() + index;
+            if (section == null || !shouldIngestSection(section, x, y, z)) continue;
+            var pos = SectionPos.of(chunk.getPos(), y);
 
             var bl = gotLighting ? blp.getDataLayerData(pos) : null;
             var sl = gotLighting ? slp.getDataLayerData(pos) : null;
@@ -269,11 +283,16 @@ public class VoxelIngestService {
                 }
             }
 
-            if (!this.enqueueSnapshot(engine, chunk, section, chunk.getPos().x, i, chunk.getPos().z, bl, sl,
-                    domumBlockEntities.forSection(i), littleTiles == null ? null : littleTiles.section(i), null)) return false;
+            var sky = sl;
+            var entities = domumBlockEntities.forSection(y);
+            var tiles = littleTiles == null ? null : littleTiles.section(y);
+            var result = replayable
+                    ? submitLoaded(batch -> enqueueSnapshot(engine, chunk, section, x, y, z, bl, sky, entities, tiles, batch))
+                    : enqueueSnapshot(engine, chunk, section, x, y, z, bl, sky, entities, tiles, null);
+            if (result == IngestAdmission.RETRY) return new ColumnResult(false, index);
+            if (result != IngestAdmission.ACCEPTED) return ColumnResult.NO_LIT_COLUMN;
         }
-        // Preserve the existing no-light return contract even when an all-air column was cleared.
-        return gotLighting;
+        return gotLighting ? ColumnResult.DONE : ColumnResult.NO_LIT_COLUMN;
     }
 
     public int getTaskCount() {
@@ -291,6 +310,15 @@ public class VoxelIngestService {
         var s = this.ingestQueue.stats();
         return new Stats(s.queued(), s.running(), s.keys(), s.arrayBytes(), s.compatibilityBytes(),
                 s.peakBytes(), s.coalesced(), s.refused(), s.overTarget(), s.byteTarget(), s.taskTarget());
+    }
+
+    /**
+     * Returns whether a replayable producer should defer its next capture. Ordinary producers are
+     * intentionally allowed to cross this soft target because they may not have a source from
+     * which the newest unloaded state can be reconstructed.
+     */
+    public boolean isBackpressured() {
+        return getStats().pressure() >= 1.0;
     }
 
     public void addDebug(List<String> debug) {
@@ -345,13 +373,37 @@ public class VoxelIngestService {
         return tryIngestChunk(WorldIdentifier.of(chunk.getLevel()), chunk);
     }
 
-    /** 供网络/兼容层提交单个区段，调用方不直接接触队列引用计数。 */
-    private boolean rawIngest0(WorldEngine engine, LevelChunk chunk, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl) {
-        return this.rawIngest0(engine, chunk, section, x, y, z, bl, sl, null);
+    boolean rawIngest0(WorldEngine engine, LevelChunk chunk, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl, IngestBatch batch) {
+        return submitSection(engine, chunk, section, x, y, z, bl, sl, batch) == IngestAdmission.ACCEPTED;
     }
 
-    boolean rawIngest0(WorldEngine engine, LevelChunk chunk, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl, IngestBatch batch) {
-        if (!this.ingestQueue.isOpen()) return false;
+    /** Single live-source attempt. The caller retains the position only for a capacity refusal. */
+    IngestAdmission ingestLoadedSection0(WorldEngine engine, LevelChunk chunk, LevelChunkSection section,
+                                         int x, int y, int z, DataLayer bl, DataLayer sl) {
+        return submitLoaded(batch -> submitSection(engine, chunk, section, x, y, z, bl, sl, batch));
+    }
+
+    /** Each attempted section owns its own completion, including a partially admitted column. */
+    private static IngestAdmission submitLoaded(Function<IngestBatch, IngestAdmission> submit) {
+        var batch = createBatch(ignored -> {});
+        batch.await(1);
+        var result = IngestAdmission.REJECTED;
+        try {
+            result = submit.apply(batch);
+        } finally {
+            if (result != IngestAdmission.ACCEPTED) batch.taskDone(false);
+        }
+        if (result == IngestAdmission.TOO_LARGE) {
+            // Waiting cannot fix a single oversized input. Preserve the edit through the same
+            // non-replayable path as an unload, without weakening general batch admission.
+            return submit.apply(null);
+        }
+        return result;
+    }
+
+    private IngestAdmission submitSection(WorldEngine engine, LevelChunk chunk, LevelChunkSection section,
+                                          int x, int y, int z, DataLayer bl, DataLayer sl, IngestBatch batch) {
+        if (!this.ingestQueue.isOpen()) return IngestAdmission.REJECTED;
         boolean capturing = false;
         try {
             engine.acquireRef();
@@ -362,13 +414,13 @@ public class VoxelIngestService {
                     littleTiles == null ? null : littleTiles.section(y), batch);
         } catch (Exception e) {
             Logger.error("Could not capture/enqueue ingest section", e);
-            return false;
+            return IngestAdmission.REJECTED;
         } finally {
             if (capturing) engine.releaseRef();
         }
     }
 
-    private boolean enqueueSnapshot(WorldEngine engine, LevelChunk chunk, LevelChunkSection section,
+    private IngestAdmission enqueueSnapshot(WorldEngine engine, LevelChunk chunk, LevelChunkSection section,
                                     int x, int y, int z, DataLayer bl, DataLayer sl, BlockEntity[] domum,
                                     me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.SectionSnapshot littleTiles,
                                     IngestBatch batch) {
@@ -403,8 +455,8 @@ public class VoxelIngestService {
                     task, snapshot.arrayBytes(), IngestSnapshot.compatibilityEstimate(domum.length, littleTiles)), batch != null);
             accepted = result.accepted();
             if (result.replaced() != null) finish(result.replaced().value(), false);
-            // false transfers neither world ownership nor batch completion responsibility.
-            return accepted;
+            // Refusal transfers neither world ownership nor batch completion responsibility.
+            return result.admission();
         } finally {
             if (!accepted) engine.releaseRef();
         }
@@ -464,27 +516,28 @@ public class VoxelIngestService {
     }
 
     public static boolean rawIngest(WorldEngine engine, LevelChunk chunk, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl) {
-        if (!shouldIngestSection(section, x, y, z)) return false;
-        if (chunk == null) {
-            me.cortex.voxy.commonImpl.PerfStats.sectionIngestedChunkless.increment();
-        } else {
-            me.cortex.voxy.commonImpl.PerfStats.sectionIngestedWithChunk.increment();
-        }
-        if (engine.instanceIn == null) return false;
-        if (!engine.instanceIn.isIngestEnabled(null)) return false;
-        return engine.instanceIn.getIngestService().rawIngest0(engine, chunk, section, x, y, z, bl, sl);
+        return rawIngest(engine, chunk, section, x, y, z, bl, sl, null);
     }
 
     public static boolean rawIngest(WorldEngine engine, LevelChunk chunk, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl, IngestBatch batch) {
+        if (!canIngest(engine, chunk, section, x, y, z)) return false;
+        return engine.instanceIn.getIngestService().rawIngest0(engine, chunk, section, x, y, z, bl, sl, batch);
+    }
+
+    public static IngestAdmission ingestLoadedSection(WorldEngine engine, LevelChunk chunk, LevelChunkSection section,
+                                                       int x, int y, int z, DataLayer bl, DataLayer sl) {
+        if (!canIngest(engine, chunk, section, x, y, z)) return IngestAdmission.REJECTED;
+        return engine.instanceIn.getIngestService().ingestLoadedSection0(engine, chunk, section, x, y, z, bl, sl);
+    }
+
+    private static boolean canIngest(WorldEngine engine, LevelChunk chunk, LevelChunkSection section, int x, int y, int z) {
         if (!shouldIngestSection(section, x, y, z)) return false;
         if (chunk == null) {
             me.cortex.voxy.commonImpl.PerfStats.sectionIngestedChunkless.increment();
         } else {
             me.cortex.voxy.commonImpl.PerfStats.sectionIngestedWithChunk.increment();
         }
-        if (engine.instanceIn == null) return false;
-        if (!engine.instanceIn.isIngestEnabled(null)) return false;
-        return engine.instanceIn.getIngestService().rawIngest0(engine, chunk, section, x, y, z, bl, sl, batch);
+        return engine.instanceIn != null && engine.instanceIn.isIngestEnabled(null);
     }
 
 }

@@ -1,34 +1,16 @@
 package me.cortex.voxy.client.mixin.minecraft;
 
-import me.cortex.voxy.client.config.VoxyConfig;
+import me.cortex.voxy.client.ClientSectionIngest;
 import me.cortex.voxy.client.VoxyClientNetwork;
-import me.cortex.voxy.common.world.service.VoxelIngestService;
+import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.commonImpl.VoxyCommon;
-import me.cortex.voxy.commonImpl.VoxyInstance;
-import me.cortex.voxy.commonImpl.WorldIdentifier;
 import me.cortex.voxy.commonImpl.compat.DomumOrnamentumCompat;
-import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.multiplayer.ClientPacketListener;
-import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Holder;
 import net.minecraft.core.SectionPos;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.util.profiling.ProfilerFiller;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.dimension.DimensionType;
-
-import java.util.function.Supplier;
-
-import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -36,27 +18,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(ClientLevel.class)
 public abstract class MixinClientLevel {
 
-    @Unique
-    private int bottomSectionY;
-
-    @Shadow @Final public LevelRenderer levelRenderer;
-
-    @Shadow public abstract ClientChunkCache getChunkSource();
-
-    @Inject(method = "<init>", at = @At("TAIL"))
-    private void voxy$getBottom(
-            ClientPacketListener networkHandler,
-            ClientLevel.ClientLevelData properties,
-            ResourceKey<Level> registryRef,
-            Holder<DimensionType> dimensionType,
-            int loadDistance,
-            int simulationDistance,
-            Supplier<ProfilerFiller> profiler,
-            LevelRenderer worldRenderer,
-            boolean debugWorld,
-            long seed,
-            CallbackInfo cir) {
-        this.bottomSectionY = ((Level)(Object)this).getMinBuildHeight()>>4;
+    @Inject(method = "unload", at = @At("HEAD"))
+    private void voxy$flushBeforeUnload(LevelChunk chunk, CallbackInfo ci) {
+        ClientSectionIngest.unloading(chunk);
     }
 
     @Inject(method = "setBlocksDirty", at = @At("TAIL"))
@@ -66,34 +30,18 @@ public abstract class MixinClientLevel {
         boolean domumUpdate = DomumOrnamentumCompat.isDomumState(old)
                 || DomumOrnamentumCompat.isDomumState(updated);
 
-        // block removal
-        if (!domumUpdate && !updated.isAir()) return;
+        var level = (ClientLevel) (Object) this;
+        int x = pos.getX() & 15, y = pos.getY() & 15, z = pos.getZ() & 15;
+        boolean boundary = x == 0 || x == 15 || y == 0 || y == 15 || z == 0 || z == 15;
+        if (!domumUpdate && (!updated.isAir() || !boundary)) {
+            // A placement inside an admitted prefix also makes a partial column stale.
+            ClientSectionIngest.invalidateColumn(level, pos.getX() >> 4, pos.getZ() >> 4);
+            return;
+        }
         if (VoxyCommon.getInstance()==null) return;
         if (!VoxyConfig.CONFIG.ingestEnabled) return;//Only ingest if setting enabled
         if (VoxyClientNetwork.isServerAuthoritative()) return;//Server streams LOD data, dont ingest locally
 
-        var self = (Level)(Object)this;
-        var wi = WorldIdentifier.of(self);
-        if (wi == null) {
-            return;
-        }
-
-        int x = pos.getX()&15;
-        int y = pos.getY()&15;
-        int z = pos.getZ()&15;
-        if (domumUpdate || x == 0 || x==15 || y==0 || y==15 || z==0||z==15) {//Update if there is a statechange on the boarder
-            var csp = SectionPos.of(pos);
-            //Is not using voxy$cheekyGetChunk as dont think is need
-            var chunk = self.getChunk(pos.getX()>>4, pos.getZ()>>4, ChunkStatus.FULL, false);
-            if (chunk instanceof LevelChunk levelChunk) {
-                var section = levelChunk.getSection(csp.y() - this.bottomSectionY);
-                var lp = self.getLightEngine();
-
-                var blp = lp.getLayerListener(LightLayer.BLOCK).getDataLayerData(csp);
-                var slp = lp.getLayerListener(LightLayer.SKY).getDataLayerData(csp);
-
-                VoxelIngestService.rawIngest(wi, levelChunk, section, csp.x(), csp.y(), csp.z(), blp, slp);
-            }
-        }
+        ClientSectionIngest.submit(level, SectionPos.of(pos));
     }
 }

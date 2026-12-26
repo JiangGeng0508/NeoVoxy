@@ -215,15 +215,18 @@ public class WorldEngine {
         if (section.tracker != this.sectionTracker) {
             throw new IllegalStateException("Section is not from here");
         }
-        if (this.dirtyCallback != null) {
-            this.dirtyCallback.accept(section, changeState, neighborMsk);
-        }
+        // The voxels have already changed. A failing observer must not prevent saving them.
         if ((changeState & UPDATE_TYPE_DONT_SAVE) == 0) {
             section.markDirty();
         }
-        if ((changeState & UPDATE_TYPE_BLOCK_BIT) != 0) {
-            section.dataAvailable = true;
-            this.notifyDataAvailable(section.key);
+        try {
+            var callback = this.dirtyCallback;
+            if (callback != null) callback.accept(section, changeState, neighborMsk);
+        } finally {
+            if ((changeState & UPDATE_TYPE_BLOCK_BIT) != 0) {
+                section.dataAvailable = true;
+                this.notifyDataAvailable(section.key);
+            }
         }
     }
 

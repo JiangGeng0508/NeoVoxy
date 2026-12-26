@@ -147,6 +147,15 @@ public class SectionSavingService {
     public boolean enqueueSave(WorldEngine in, WorldSection section, boolean nonBlocking, boolean sectionAlreadyAcquired) {
         //If its not enqueued for saving then enqueue it
         if (section.exchangeIsInSaveQueue(true)) {
+            // The unload path can reach here while holding an ActiveSectionTracker shard lock.
+            // It cannot drain the saver inline in that case, so refuse admission at the same
+            // bound and let the caller retry after releasing the lock. Without this guard the
+            // non-blocking path could grow saveQueue without limit and retain every section array.
+            if (nonBlocking && !DRAINING.get() && this.getTaskCount() >= SOFT_MAX_QUEUE_SIZE) {
+                section.exchangeIsInSaveQueue(false);
+                return false;
+            }
+
             if (!sectionAlreadyAcquired) {
                 section.acquire(); //Acquire the section for use
             }

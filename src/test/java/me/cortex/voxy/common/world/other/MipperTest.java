@@ -1,5 +1,6 @@
 package me.cortex.voxy.common.world.other;
 
+import me.cortex.voxy.common.config.section.SectionSerializationStorage;
 import me.cortex.voxy.common.config.storage.inmemory.MemoryStorageBackend;
 import me.cortex.voxy.common.voxelization.VoxelizedSection;
 import me.cortex.voxy.common.voxelization.WorldVoxilizedSectionMipper;
@@ -105,7 +106,7 @@ class MipperTest {
     @Test
     void preservesGroundHeightAndSurfaceMaterialWhenWritingMips() throws ReflectiveOperationException {
         var insert = WorldUpdater.class.getDeclaredMethod("insertSectionLvlIntoWorld",
-                WorldEngine.class, VoxelizedSection.class, WorldSection.class);
+                WorldSection.class, VoxelizedSection.class, WorldSection.class);
         insert.setAccessible(true);
         // Check the actual write: unresolved boundary surfaces must land on the supporting
         // voxel below, rather than raising the terrain or persisting a transient carrier.
@@ -144,13 +145,71 @@ class MipperTest {
                         assertFalse(Mapper.isSurfaceCarrier(target.get(WorldSection.getIndex(0, y, 0))), context);
                     }
                     var result = insert.invoke(null, null, section, target);
-                    var statusAccessor = result.getClass().getDeclaredMethod("status");
-                    statusAccessor.setAccessible(true);
-                    long status = (long) statusAccessor.invoke(result);
-                    assertEquals(0L, status & 1, "repeated terrain write must be stable: " + context);
+                    var changed = result.getClass().getDeclaredMethod("changed");
+                    changed.setAccessible(true);
+                    assertFalse((boolean) changed.invoke(result), "repeated terrain write must be stable: " + context);
                 }
             }
         }
+    }
+
+    @Test
+    void boundaryCarrierReleasesBothSectionsOnReadAndCallbackFailures() {
+        var storage = new SectionSerializationStorage(new MemoryStorageBackend()) {
+            boolean fail = true;
+            @Override public int loadSection(WorldSection section) {
+                if (fail && section.y == -1) {
+                    fail = false;
+                    throw new IllegalStateException("injected neighbor read failure");
+                }
+                return super.loadSection(section);
+            }
+        };
+        var engine = new WorldEngine(storage);
+        engine.setSaveCallback((world, section, nonBlocking, acquired) -> {
+            assertFalse(Thread.holdsLock(section));
+            storage.saveSection(section);
+            section.setNotDirty();
+            return false;
+        });
+        try {
+            var support = WorldSection._createRawUntrackedUnsafeSection(1, 0, -1, 0);
+            support.setUniform(this.stone);
+            storage.saveSection(support);
+            var input = VoxelizedSection.createEmpty().uniformAir(AIR);
+            input.section[0] = this.stone;
+            input.lvl0NonAirCount = 1;
+            int base = VoxelizedSection.getBaseIndexForLevel(1);
+            input.section[base] = this.stone;
+            input.section[base + 1] = Mapper.makeSurfaceCarrier(this.grass);
+
+            var read = assertThrows(IllegalStateException.class, () -> WorldUpdater.insertUpdate(engine, input));
+            assertEquals("injected neighbor read failure", read.getMessage());
+            assertFalse(engine.isWorldUsed());
+            var parent = engine.acquire(1, 0, 0, 0);
+            try {
+                assertTrue(Mapper.isAir(parent.get(0)), "failed read must precede any writes to this layer");
+                assertEquals(0, parent.getNonEmptyChildren());
+            } finally { parent.release(); }
+
+            var failure = new IllegalStateException("injected neighbor callback failure");
+            engine.setDirtyCallback((section, flags, neighbors) -> {
+                assertFalse(Thread.holdsLock(section));
+                if (section.y == -1) throw failure;
+            });
+            assertSame(failure, assertThrows(IllegalStateException.class, () -> WorldUpdater.insertUpdate(engine, input)));
+            assertFalse(engine.isWorldUsed());
+            var saved = WorldSection._createRawUntrackedUnsafeSection(1, 0, 0, 0);
+            assertEquals(0, storage.loadSection(saved));
+            assertEquals(this.stone, saved.get(0));
+            assertEquals(1, saved.getNonEmptyChildren());
+            assertEquals(0, storage.loadSection(support));
+            assertEquals(this.grass, support.get(WorldSection.getIndex(1, 31, 0)));
+
+            engine.setDirtyCallback(null);
+            WorldUpdater.insertUpdate(engine, input);
+            assertFalse(engine.isWorldUsed());
+        } finally { engine.free(); }
     }
 
     @Test

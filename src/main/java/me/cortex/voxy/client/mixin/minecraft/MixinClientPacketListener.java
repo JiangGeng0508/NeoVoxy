@@ -1,18 +1,14 @@
 package me.cortex.voxy.client.mixin.minecraft;
 
+import me.cortex.voxy.client.ClientSectionIngest;
 import me.cortex.voxy.client.ClientSessionEvents;
 import me.cortex.voxy.client.config.VoxyConfig;
-import me.cortex.voxy.common.world.service.VoxelIngestService;
 import me.cortex.voxy.commonImpl.VoxyCommon;
-import me.cortex.voxy.commonImpl.WorldIdentifier;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
-import net.minecraft.world.level.LightLayer;
-import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -39,10 +35,6 @@ public class MixinClientPacketListener {
         if (level == null) {
             return;
         }
-        var wi = WorldIdentifier.of(level);
-        if (wi == null) {
-            return;
-        }
         //The packet's section position has no public accessor; any one updated block names it
         SectionPos[] captured = new SectionPos[1];
         packet.runUpdates((pos, state) -> {
@@ -50,19 +42,8 @@ public class MixinClientPacketListener {
                 captured[0] = SectionPos.of(pos);
             }
         });
-        if (captured[0] == null) {
-            return;
+        if (captured[0] != null) {
+            ClientSectionIngest.submit(level, captured[0]);
         }
-        var csp = captured[0];
-        var chunk = level.getChunk(csp.x(), csp.z(), ChunkStatus.FULL, false);
-        if (!(chunk instanceof LevelChunk levelChunk)) {
-            return;
-        }
-        var section = levelChunk.getSection(level.getSectionIndexFromSectionY(csp.y()));
-        var lp = level.getLightEngine();
-        var blp = lp.getLayerListener(LightLayer.BLOCK).getDataLayerData(csp);
-        var slp = lp.getLayerListener(LightLayer.SKY).getDataLayerData(csp);
-        VoxelIngestService.rawIngest(wi, levelChunk, section, csp.x(), csp.y(), csp.z(),
-                blp, slp);
     }
 }

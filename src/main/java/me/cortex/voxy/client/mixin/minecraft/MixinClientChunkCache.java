@@ -1,9 +1,11 @@
 package me.cortex.voxy.client.mixin.minecraft;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import me.cortex.voxy.client.ClientSectionIngest;
 import me.cortex.voxy.client.ICheekyClientChunkCache;
 import me.cortex.voxy.client.VoxyClientNetwork;
 import me.cortex.voxy.client.config.VoxyConfig;
-import me.cortex.voxy.common.world.service.VoxelIngestService;
 import net.neoforged.fml.ModList;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.world.level.ChunkPos;
@@ -28,8 +30,13 @@ public class MixinClientChunkCache implements ICheekyClientChunkCache {
 
     @Override
     public @Nullable LevelChunk voxy$cheekyGetChunk(int x, int z) {
+        return voxy$findChunk(this.storage, x, z);
+    }
+
+    @Unique
+    private static @Nullable LevelChunk voxy$findChunk(ClientChunkCache.Storage storage, int x, int z) {
         //This doesnt do the in range check stuff, it just gets the chunk at all costs
-        var chunk = this.storage.getChunk(this.storage.getIndex(x, z));
+        var chunk = storage.getChunk(storage.getIndex(x, z));
         if (chunk == null) {
             return null;
         }
@@ -41,12 +48,21 @@ public class MixinClientChunkCache implements ICheekyClientChunkCache {
         return null;
     }
 
+    @WrapMethod(method = "updateViewRadius")
+    private void voxy$flushEvictions(int radius, Operation<Void> original) {
+        var previous = this.storage;
+        original.call(radius);
+        if (previous != this.storage) {
+            ClientSectionIngest.resized((ClientChunkCache) (Object) this, (x, z) -> voxy$findChunk(previous, x, z));
+        }
+    }
+
     @Inject(method = "drop", at = @At("HEAD"))
     public void voxy$captureChunkBeforeUnload(ChunkPos pos, CallbackInfo ci) {
         if (VoxyConfig.CONFIG.ingestEnabled && BOBBY_INSTALLED && !VoxyClientNetwork.isServerAuthoritative()) {
             var chunk = this.voxy$cheekyGetChunk(pos.x, pos.z);
             if (chunk != null) {
-                VoxelIngestService.tryAutoIngestChunk(chunk);
+                ClientSectionIngest.submitFinalColumn(chunk);
             }
         }
     }

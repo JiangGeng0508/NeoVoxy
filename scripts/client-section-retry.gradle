@@ -1,0 +1,32 @@
+// Opt-in game probe. Each invocation operates on its own disposable copy of the fixture world.
+allprojects {
+    afterEvaluate {
+        sourceSets.main.java.srcDir 'scripts/client-section-retry/src'
+        def source = file(project.findProperty('benchmarkWorld') ?: '.agents/work/verification/server/smoke-world').canonicalFile
+        def profile = layout.buildDirectory.dir('reports/client-section-retry/game-' + UUID.randomUUID()).get().asFile
+        runs.named('client') {
+            workingDirectory profile
+            systemProperty 'forge.logging.console.level', 'info'
+            argument '--quickPlaySingleplayer'; argument 'retry-world'
+            argument '--width'; argument '960'; argument '--height'; argument '540'
+        }
+        tasks.withType(JavaExec).configureEach {
+            if (name != 'runClient') return
+            doFirst {
+                if (!new File(source, 'level.dat').isFile() || profile.canonicalFile.toPath().startsWith(source.toPath())) {
+                    throw new GradleException('Pass -PbenchmarkWorld=<existing world directory outside the probe profile>')
+                }
+                println "Client section retry fixture: $profile"
+                copy { from source; into new File(profile, 'saves/retry-world'); exclude 'voxy/**', 'session.lock' }
+                new File(profile, 'options.txt').text = 'renderDistance:4\nsimulationDistance:5\nmaxFps:90\nenableVsync:false\npauseOnLostFocus:false\n'
+                new File(profile, 'config').mkdirs()
+                new File(profile, 'config/voxy-config.json').text = '{"distant_gen_enabled":false}'
+            }
+            doLast {
+                if (!new File(profile, 'client-column-retry.pass').isFile()) {
+                    throw new GradleException("No client column retry pass marker in $profile")
+                }
+            }
+        }
+    }
+}

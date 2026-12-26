@@ -161,4 +161,28 @@ class SectionSavingServiceTest {
             for (var section : sections) assertFalse(section.shouldSave());
         } finally { manager.shutdown(); sections.forEach(WorldSection::release); world.free(); }
     }
+
+    @Test void nonBlockingAdmissionRefusesAtQueueLimitWithoutLeakingOwnership() {
+        var manager = new ServiceManager(n -> {});
+        var storage = new Storage();
+        var world = new WorldEngine(storage);
+        var saver = new SectionSavingService(manager, storage.clock::get);
+        var sections = enqueue(saver, world, 5_000);
+        var candidate = WorldSection._createRawUntrackedUnsafeSection(0, 6_000, 0, 0);
+        candidate.acquire();
+        candidate.markDirty();
+        try {
+            assertEquals(5_000, saver.getTaskCount());
+            assertFalse(saver.enqueueSave(world, candidate, true, false));
+            assertEquals(1, candidate.getRefCount());
+            assertTrue(candidate.shouldSave());
+            assertEquals(5_000, saver.getTaskCount());
+        } finally {
+            saver.shutdown();
+            manager.shutdown();
+            sections.forEach(WorldSection::release);
+            candidate.release();
+            world.free();
+        }
+    }
 }

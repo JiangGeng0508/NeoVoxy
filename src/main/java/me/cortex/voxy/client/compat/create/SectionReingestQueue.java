@@ -1,11 +1,10 @@
 package me.cortex.voxy.client.compat.create;
 
+import me.cortex.voxy.client.ClientSectionIngest;
+import me.cortex.voxy.commonImpl.WorldIdentifier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.SectionPos;
-import net.minecraft.world.level.LightLayer;
-import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.AABB;
 
 public final class SectionReingestQueue {
@@ -19,8 +18,15 @@ public final class SectionReingestQueue {
     private static final it.unimi.dsi.fastutil.longs.LongOpenHashSet QUEUED =
             new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     private static long clientTick;
+    private static WorldIdentifier scheduledWorld;
 
     public static void scheduleBox(ClientLevel level, AABB box, int delayTicks) {
+        var world = WorldIdentifier.of(level);
+        if (world == null) return;
+        if (scheduledWorld != world) {
+            clear();
+            scheduledWorld = world;
+        }
         int minX = SectionPos.blockToSectionCoord((int) Math.floor(box.minX));
         int maxX = SectionPos.blockToSectionCoord((int) Math.floor(box.maxX));
         int minY = Math.max(level.getMinSection(), SectionPos.blockToSectionCoord((int) Math.floor(box.minY)));
@@ -43,7 +49,7 @@ public final class SectionReingestQueue {
     public static void tick(Minecraft mc) {
         clientTick++;
         var level = mc.level;
-        if (level == null) {
+        if (level == null || scheduledWorld != WorldIdentifier.of(level)) {
             if (!QUEUE.isEmpty()) {
                 clear();
             }
@@ -58,34 +64,12 @@ public final class SectionReingestQueue {
             QUEUE.pollFirst();
             QUEUED.remove(head.sectionPos());
             done++;
-            reingest(level, head.sectionPos());
+            ClientSectionIngest.submit(level, SectionPos.of(head.sectionPos()));
         }
-    }
-
-    // The shared ingest service captures private state, biome and light snapshots on this thread.
-    private static void reingest(ClientLevel level, long sectionPos) {
-        if (me.cortex.voxy.commonImpl.VoxyCommon.getInstance() == null
-                || !me.cortex.voxy.client.config.VoxyConfig.CONFIG.ingestEnabled) {
-            return;
-        }
-        var wi = me.cortex.voxy.commonImpl.WorldIdentifier.of(level);
-        if (wi == null) {
-            return;
-        }
-        var csp = SectionPos.of(sectionPos);
-        var chunk = level.getChunk(csp.x(), csp.z(), ChunkStatus.FULL, false);
-        if (!(chunk instanceof LevelChunk levelChunk)) {
-            return;
-        }
-        var section = levelChunk.getSection(level.getSectionIndexFromSectionY(csp.y()));
-        var lp = level.getLightEngine();
-        var blp = lp.getLayerListener(LightLayer.BLOCK).getDataLayerData(csp);
-        var slp = lp.getLayerListener(LightLayer.SKY).getDataLayerData(csp);
-        me.cortex.voxy.common.world.service.VoxelIngestService.rawIngest(wi, levelChunk, section,
-                csp.x(), csp.y(), csp.z(), blp, slp);
     }
 
     public static void clear() {
+        scheduledWorld = null;
         QUEUE.clear();
         QUEUED.clear();
     }

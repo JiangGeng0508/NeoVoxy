@@ -5,6 +5,7 @@ import me.cortex.voxy.common.config.section.SectionStorage;
 import me.cortex.voxy.common.config.storage.inmemory.MemoryStorageBackend;
 import me.cortex.voxy.common.thread.ServiceManager;
 import me.cortex.voxy.common.world.WorldEngine;
+import me.cortex.voxy.common.world.WorldSection;
 import me.cortex.voxy.common.world.other.Mapper;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -12,6 +13,8 @@ import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -100,8 +103,10 @@ class VoxelIngestServiceTest {
             assertFalse(f.offer(2, stone(), light(), rejected));
             assertTrue(results.isEmpty()); assertEquals(1, f.refs());
             assertEquals(1, f.service.getStats().refused());
+            assertTrue(f.service.isBackpressured());
             rejected.taskDone(false); assertEquals(List.of(false), results);
             assertEquals(0, f.pool.tryRunAJob());
+            assertFalse(f.service.isBackpressured());
             assertTrue(f.offer(2, stone(), light(), batch(results)));
             assertEquals(0, f.pool.tryRunAJob());
             assertEquals(List.of(false, true), results); assertEquals(0, f.refs());
@@ -168,6 +173,114 @@ class VoxelIngestServiceTest {
             assertEquals(0, f.pool.tryRunAJob());
             assertEquals(List.of(false), results); assertEquals(0, f.refs());
             assertEquals(0, f.service.getTaskCount()); assertEquals(0, f.service.getStats().arrayBytes());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, WorldEngine.MAX_LOD_LAYER})
+    void parentReadFailureReleasesChildAndRetryRepairsAncestry(int failedLevel) throws Exception {
+        var storage = new SectionSerializationStorage(new MemoryStorageBackend()) {
+            boolean fail = true;
+            @Override public int loadSection(WorldSection section) {
+                if (fail && section.lvl == failedLevel) {
+                    fail = false;
+                    throw new IllegalStateException("injected parent read failure");
+                }
+                return super.loadSection(section);
+            }
+        };
+        try (var f = new Fixture(storage, false, s -> {}, IngestTaskQueue.HEAP_TARGET, IngestTaskQueue.TASK_TARGET)) {
+            verifyUpdateRecovery(f, failedLevel - 1);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 2, WorldEngine.MAX_LOD_LAYER})
+    void dirtyCallbackFailureStillSavesChildAndRetryRepairsAncestry(int failedLevel) throws Exception {
+        try (var f = new Fixture()) {
+            f.world.setDirtyCallback((section, flags, neighbors) -> {
+                if (section.lvl == failedLevel) throw new IllegalStateException("injected dirty callback failure");
+            });
+            verifyUpdateRecovery(f, failedLevel);
+        }
+    }
+
+    private static void verifyUpdateRecovery(Fixture f, int lastWrittenLevel) throws Exception {
+        var saver = new SectionSavingService(f.pool);
+        f.world.setSaveCallback(saver::enqueueSave);
+        try {
+            var results = new ArrayList<Boolean>();
+            var available = new ArrayList<Long>();
+            f.world.addDataListener(available::add);
+            ingestAndDrain(f, saver, results);
+            assertEquals(List.of(false), results);
+            assertTrue(available.contains(WorldEngine.getWorldSectionId(lastWrittenLevel, 0, 0, 0)));
+            assertSavedStone(f, lastWrittenLevel);
+
+            f.world.setDirtyCallback(null);
+            ingestAndDrain(f, saver, results);
+            assertEquals(List.of(false, true), results);
+            assertSavedStone(f, WorldEngine.MAX_LOD_LAYER);
+        } finally { saver.shutdown(); }
+    }
+
+    private static void ingestAndDrain(Fixture f, SectionSavingService saver, List<Boolean> results) throws Exception {
+        assertTrue(f.offer(0, stone(), light(), batch(results)));
+        assertEquals(0, f.pool.tryRunAJob());
+        for (int i = 0; i <= WorldEngine.MAX_LOD_LAYER && saver.getTaskCount() != 0; i++) {
+            assertEquals(0, f.pool.tryRunAJob());
+        }
+        assertEquals(0, f.refs());
+        assertEquals(0, f.service.getTaskCount());
+        assertEquals(0, f.service.getStats().arrayBytes());
+        assertEquals(0, saver.getTaskCount());
+        assertEquals(0, f.world.getActiveSectionCount());
+        assertFalse(f.world.isWorldUsed());
+    }
+
+    private static void assertSavedStone(Fixture f, int lastLevel) {
+        // Read storage directly. A warm tracker entry could hide a missing save.
+        for (int level = 0; level <= lastLevel; level++) {
+            var saved = WorldSection._createRawUntrackedUnsafeSection(level, 0, 0, 0);
+            assertEquals(0, f.world.storage.loadSection(saved), "missing level " + level);
+            int blockId = Mapper.getBlockId(saved.get(0));
+            assertSame(Blocks.STONE.defaultBlockState(), f.world.getMapper().getBlockStateFromBlockId(blockId));
+            assertEquals(level == 0 ? 255 : 1, Byte.toUnsignedInt(saved.getNonEmptyChildren()), "level " + level);
+            if (level == 0) assertEquals(4096, saved.getNonEmptyBlockCount());
+        }
+    }
+
+    @Test void retryClearsEmptyBranchWithoutReleasingAnotherReaderOrRemovingSibling() {
+        try (var f = new Fixture()) {
+            // These two branches first meet at level 4.
+            for (int x : new int[]{0, 16}) {
+                assertTrue(f.offer(x, stone(), null, null));
+                assertEquals(0, f.pool.tryRunAJob());
+            }
+            var reader = f.world.acquire(0, 0, 0, 0);
+            try {
+                var results = new ArrayList<Boolean>();
+                var air = IngestSnapshotTest.section(Blocks.AIR.defaultBlockState());
+                f.world.setDirtyCallback((section, flags, neighbors) -> {
+                    if (section.lvl == 0) throw new IllegalStateException("injected clear failure");
+                });
+                assertTrue(f.offer(0, air, null, batch(results)));
+                assertEquals(0, f.pool.tryRunAJob());
+                assertEquals(List.of(false), results);
+                assertEquals(1, reader.getRefCount());
+                f.world.setDirtyCallback(null);
+                assertTrue(f.offer(0, air, null, batch(results)));
+                assertEquals(0, f.pool.tryRunAJob());
+                assertEquals(List.of(false, true), results);
+                assertEquals(1, reader.getRefCount());
+            } finally { reader.release(); }
+            assertFalse(f.world.isWorldUsed());
+            for (int level = 0; level <= WorldEngine.MAX_LOD_LAYER; level++) {
+                var saved = WorldSection._createRawUntrackedUnsafeSection(level, 0, 0, 0);
+                assertEquals(0, f.world.storage.loadSection(saved));
+                assertTrue(Mapper.isAir(saved.get(0)));
+                assertEquals(level == WorldEngine.MAX_LOD_LAYER ? 2 : 0, saved.getNonEmptyChildren());
+            }
         }
     }
 

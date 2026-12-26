@@ -95,7 +95,8 @@ class IngestTaskQueueTest {
         var key = new IngestTaskQueue.Key(new Object(), 0, 0, 0);
         var old = new IngestTaskQueue.Task<>(key, "materials", 10, 80);
         queue.offer(old, false);
-        assertFalse(queue.offer(new IngestTaskQueue.Task<>(key, "too large with inherited materials", 21, 0), true).accepted());
+        assertEquals(IngestAdmission.RETRY,
+                queue.offer(new IngestTaskQueue.Task<>(key, "too large with inherited materials", 21, 0), true).admission());
         assertEquals(90, queue.stats().arrayBytes() + queue.stats().compatibilityBytes());
         assertSame(old, queue.offer(new IngestTaskQueue.Task<>(key, "fits", 20, 0), true).replaced());
         var latest = queue.take(); assertEquals("fits", latest.value()); assertEquals(80, latest.compatibilityBytes());
